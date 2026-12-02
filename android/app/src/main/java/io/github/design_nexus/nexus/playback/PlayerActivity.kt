@@ -32,6 +32,8 @@ import androidx.media3.common.MediaItem as ExoMediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -631,6 +633,9 @@ class PlayerActivity : Activity(), QuickSettingsHost {
                 }
                 report(if (exo.isPlaying) TimelineState.PLAYING else TimelineState.PAUSED)
             }
+            override fun onTracksChanged(tracks: Tracks) {
+                applyAudioSelection(exo, tracks)
+            }
             override fun onRenderedFirstFrame() {
                 android.util.Log.d("NexusPlayer", "firstFrame mode=${stream.mode}")
                 main.removeCallbacks(bufferingWatchdog)
@@ -1071,7 +1076,14 @@ class PlayerActivity : Activity(), QuickSettingsHost {
     }
 
     private fun panelShell(title: String, body: LinearLayout, focusIndex: Int = 1): View {
-        val panel = LinearLayout(this).apply {
+        // Cap the panel to the screen (as MenuPanel does); a wrap-content ScrollView
+        // otherwise measures to its full content, never scrolls, and clips the bottom.
+        val panel = object : LinearLayout(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val maxH = (resources.displayMetrics.heightPixels - dp(96)).coerceAtLeast(dp(200))
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST))
+            }
+        }.apply {
             orientation = LinearLayout.VERTICAL
             background = rounded(palette.mantle, dp(16).toFloat())
             setPadding(dp(8), dp(10), dp(8), dp(14))
@@ -1084,7 +1096,21 @@ class PlayerActivity : Activity(), QuickSettingsHost {
         })
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
         scroll.addView(body)
-        panel.addView(scroll, llp(MATCH_PARENT, WRAP_CONTENT))
+        scroll.viewTreeObserver.addOnGlobalFocusChangeListener { _, focused ->
+            if (focused == null || focused === body) return@addOnGlobalFocusChangeListener
+            var cur: View? = focused
+            var inside = false
+            while (cur != null) { if (cur === body) { inside = true; break }; cur = cur.parent as? View }
+            if (!inside) return@addOnGlobalFocusChangeListener
+            scroll.post {
+                if (!focused.isAttachedToWindow) return@post
+                val rect = android.graphics.Rect(0, 0, focused.width, focused.height)
+                focused.getDrawingRect(rect)
+                body.offsetDescendantRectToMyCoords(focused, rect)
+                scroll.requestChildRectangleOnScreen(body, rect, false)
+            }
+        }
+        panel.addView(scroll, llp(MATCH_PARENT, 0, 1f))
         railHost.addView(panel, flp(dp(300), WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
             topMargin = dp(48); rightMargin = dp(36)
         })
@@ -1132,6 +1158,71 @@ class PlayerActivity : Activity(), QuickSettingsHost {
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, disable)
             .build()
         playerView.subtitleView?.visibility = if (disable) View.GONE else View.VISIBLE
+    }
+
+    /**
+     * Force ExoPlayer onto the audio track Plex has selected ([audioId]).
+     *
+     * Direct play serves the raw file — the `audioStreamID` query on the part URL is
+     * ignored by the server — so without this ExoPlayer picks the file's default/first
+     * track (e.g. French on a file whose default flag is French) no matter what the
+     * Audio panel or Plex's `selected` flag says. Transcode already returns only the
+     * chosen track, so a lone audio track is left alone.
+     */
+    private fun applyAudioSelection(exo: ExoPlayer, tracks: Tracks) {
+        val plex = info?.audioTracks.orEmpty()
+        if (plex.size < 2) return
+        val selectedIdx = plex.indexOfFirst { it.id == audioId }
+        if (selectedIdx < 0) return
+        data class Candidate(val group: Tracks.Group, val index: Int, val lang: String?)
+        val candidates = ArrayList<Candidate>()
+        for (g in tracks.groups) {
+            if (g.type != C.TRACK_TYPE_AUDIO) continue
+            for (i in 0 until g.length) candidates += Candidate(g, i, langKey(g.getTrackFormat(i).language))
+        }
+        if (candidates.isEmpty()) return
+        val target = when {
+            // File order from Plex and from the extractor agree; index is exact
+            // (also disambiguates two tracks in the same language).
+            candidates.size == plex.size -> candidates[selectedIdx]
+            else -> {
+                val want = langKey(plex[selectedIdx].language)
+                val same = if (want != null) candidates.filter { it.lang == want } else emptyList()
+                when {
+                    same.size == 1 -> same[0]
+                    same.size > 1 -> {
+                        val rank = plex.take(selectedIdx + 1).count { langKey(it.language) == want } - 1
+                        same.getOrNull(rank) ?: same[0]
+                    }
+                    else -> return
+                }
+            }
+        }
+        if (target.group.isTrackSelected(target.index)) return
+        exo.trackSelectionParameters = exo.trackSelectionParameters
+            .buildUpon()
+            .setOverrideForType(TrackSelectionOverride(target.group.mediaTrackGroup, target.index))
+            .build()
+    }
+
+    /** Normalise Plex (`eng`/`fre`) and ExoPlayer (`en`/`fr`) language codes to one key. */
+    private fun langKey(code: String?): String? {
+        val raw = code?.trim()?.lowercase()?.substringBefore('-')?.substringBefore('_')
+            ?.takeIf { it.isNotEmpty() && it != "und" } ?: return null
+        if (raw.length == 2) return raw
+        if (raw.length == 3) {
+            when (raw) {
+                "fre" -> return "fr"
+                "ger" -> return "de"
+                "chi" -> return "zh"
+                "dut" -> return "nl"
+                "per" -> return "fa"
+                "cze" -> return "cs"
+            }
+            return java.util.Locale.getAvailableLocales()
+                .firstOrNull { it.isO3Language == raw }?.language?.takeIf { it.isNotEmpty() } ?: raw
+        }
+        return raw
     }
 
     private fun showSubsPanel() {

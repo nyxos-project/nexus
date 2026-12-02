@@ -124,6 +124,18 @@ class SettingsPage(a: HomeActivity, private var section: Section = Section.HOME)
         body.setPadding(a.dp(20), a.dp(18), a.dp(20), a.dp(40))
         scroll.addView(body, FrameLayout.LayoutParams(MATCH, WRAP))
         scroll.background = rounded(alpha(p.mantle, 0.92f), a.dp(14).toFloat(), a.dp(1), alpha(p.o0, 0.18f))
+        // ScrollView does not reliably follow D-pad focus here (rows consume/redirect
+        // vertical keys), so pull the focused row into the viewport explicitly.
+        scroll.viewTreeObserver.addOnGlobalFocusChangeListener { _, focused ->
+            if (focused == null || focused === body || focused === scroll || !inBody(focused)) return@addOnGlobalFocusChangeListener
+            scroll.post {
+                if (!focused.isAttachedToWindow || !inBody(focused)) return@post
+                val rect = android.graphics.Rect(0, 0, focused.width, focused.height)
+                focused.getDrawingRect(rect)
+                body.offsetDescendantRectToMyCoords(focused, rect)
+                scroll.requestChildRectangleOnScreen(body, rect, false)
+            }
+        }
         root.addView(scroll, flp(MATCH, MATCH).apply { setMargins(a.dp(320), a.dp(80), a.dp(48), a.dp(30)) })
         renderBody()
     }
@@ -208,12 +220,14 @@ class SettingsPage(a: HomeActivity, private var section: Section = Section.HOME)
                 KeyEvent.KEYCODE_DPAD_UP -> {
                     if (also?.invoke(code, e) == true) return@setOnKeyListener true
                     val next = v.focusSearch(View.FOCUS_UP)
-                    !inBody(next) // consume when Up would leave the page
+                    if (next != null && next !== v && inBody(next)) next.requestFocus()
+                    true // Up never leaves the page
                 }
                 KeyEvent.KEYCODE_DPAD_DOWN -> {
                     if (also?.invoke(code, e) == true) return@setOnKeyListener true
                     val next = v.focusSearch(View.FOCUS_DOWN)
-                    !inBody(next)
+                    if (next != null && next !== v && inBody(next)) next.requestFocus()
+                    true // Down never leaves the page; focus listener scrolls it into view
                 }
                 else -> also?.invoke(code, e) == true
             }
