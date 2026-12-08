@@ -39,6 +39,16 @@ class MetadataCache(context: Context) : SQLiteOpenHelper(context, "metadata.db",
     fun clear() {
         writableDatabase.delete("rows", null, null)
     }
+
+    /** Cached media items that have a backdrop image, for Ambient mode. */
+    fun backdropItems(): List<MediaItem> =
+        listOf("RECENT_MOVIES", "RECENT_SHOWS", "CONTINUE_WATCHING", "COLLECTIONS").flatMap { t ->
+            runCatching {
+                readableDatabase.rawQuery("SELECT key FROM rows WHERE key LIKE ?", arrayOf("%:$t:%")).use { c ->
+                    generateSequence { if (c.moveToNext()) c.getString(0) else null }.toList()
+                }
+            }.getOrDefault(emptyList())
+        }.flatMap { get(it).orEmpty() }.filter { it.backdrop != null }.distinctBy { it.key }.shuffled()
 }
 
 object MediaJson {

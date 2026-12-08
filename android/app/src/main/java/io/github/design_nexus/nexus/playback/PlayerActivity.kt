@@ -19,6 +19,7 @@ import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.ViewOutlineProvider
+import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -112,16 +113,23 @@ class PlayerActivity : Activity(), QuickSettingsHost {
     private lateinit var scrubKnob: View
     private lateinit var introBand: View
     private lateinit var creditsBand: View
+    private lateinit var chapterTicksHost: FrameLayout
     private lateinit var prevEpBtn: ImageView
     private lateinit var nextEpBtn: ImageView
     private lateinit var subsBtn: ImageView
     private lateinit var settingsBtn: ImageView
     private lateinit var bottomChrome: LinearLayout
+    private lateinit var statsCard: TextView
+    private var showStats = false
     private lateinit var railHost: FrameLayout
     private lateinit var overlayHost: FrameLayout
     private lateinit var spinner: ProgressBar
     private var overlay: View? = null
     private var overlayReturn: View? = null
+    private var panelFocusListener: ViewTreeObserver.OnGlobalFocusChangeListener? = null
+    private var panelFocusTree: ViewTreeObserver? = null
+    private var offsetBarFill: View? = null
+    private var offsetBarKnob: View? = null
     private var upNextHost: LinearLayout? = null
     private var upNextLabel: TextView? = null
     private var upNextPlayBtn: TextView? = null
@@ -137,7 +145,7 @@ class PlayerActivity : Activity(), QuickSettingsHost {
     private val autoSkipTick = object : Runnable {
         override fun run() {
             if (autoSkipSeconds < 0) return
-            if (player?.isPlaying != true) {
+            if (player?.isPlaying != true || overlay != null) {
                 main.postDelayed(this, 500)
                 return
             }
@@ -192,7 +200,7 @@ class PlayerActivity : Activity(), QuickSettingsHost {
     private val upNextTick = object : Runnable {
         override fun run() {
             if (upNextSeconds < 0) return
-            if (player?.isPlaying != true) {
+            if (player?.isPlaying != true || overlay != null) {
                 main.postDelayed(this, 500)
                 return
             }
@@ -206,7 +214,7 @@ class PlayerActivity : Activity(), QuickSettingsHost {
         }
     }
 
-    private enum class Menu { NONE, SETTINGS, SUBS, AUDIO, QUALITY, OPTIONS }
+    private enum class Menu { NONE, SETTINGS, SUBS, AUDIO, QUALITY, CHAPTERS, OPTIONS }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -239,6 +247,18 @@ class PlayerActivity : Activity(), QuickSettingsHost {
         chrome = FrameLayout(this)
         buildChrome()
         root.addView(chrome, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        statsCard = text(11.5f, Color.WHITE, lines = 5).apply {
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
+            background = rounded(alpha(Color.BLACK, 0.72f), dp(10).toFloat(), dp(1), alpha(Color.WHITE, 0.18f))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setLineSpacing(0f, 1.25f)
+            visibility = View.GONE
+            isFocusable = false
+            isClickable = false
+        }
+        root.addView(statsCard, flp(WRAP, WRAP, Gravity.TOP or Gravity.START).apply {
+            leftMargin = dp(36); topMargin = dp(82)
+        })
         skipBand = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
@@ -366,7 +386,7 @@ class PlayerActivity : Activity(), QuickSettingsHost {
         subsBtn = squareIcon(R.drawable.ic_cc, "Subtitles") { menuFromSettings = false; openMenu(Menu.SUBS) }
         settingsBtn = squareIcon(R.drawable.ic_gear, "Settings") {
             menuFromSettings = false
-            settingsFocusIndex = 4
+            settingsFocusIndex = audioSyncRowIndex()
             openMenu(Menu.SETTINGS)
         }
         actions.addView(prevEpBtn, llp(dp(40), dp(40)) { marginEnd = dp(10) })
@@ -416,9 +436,11 @@ class PlayerActivity : Activity(), QuickSettingsHost {
             background = rounded(alpha(teal, 0.65f), dp(2).toFloat())
             visibility = View.GONE
         }
+        chapterTicksHost = FrameLayout(this)
         // Bands under the thin track; knob on top.
         scrubShell.addView(introBand, FrameLayout.LayoutParams(0, dp(6), Gravity.CENTER_VERTICAL))
         scrubShell.addView(creditsBand, FrameLayout.LayoutParams(0, dp(6), Gravity.CENTER_VERTICAL))
+        scrubShell.addView(chapterTicksHost, FrameLayout.LayoutParams(MATCH_PARENT, dp(6), Gravity.CENTER_VERTICAL))
         scrubShell.addView(scrub, FrameLayout.LayoutParams(MATCH_PARENT, dp(3), Gravity.CENTER_VERTICAL))
         scrubKnob = View(this).apply {
             background = circle(Color.WHITE)
@@ -635,6 +657,7 @@ class PlayerActivity : Activity(), QuickSettingsHost {
             }
             override fun onTracksChanged(tracks: Tracks) {
                 applyAudioSelection(exo, tracks)
+                applySubtitleSelection(exo, tracks)
             }
             override fun onRenderedFirstFrame() {
                 android.util.Log.d("NexusPlayer", "firstFrame mode=${stream.mode}")
@@ -684,6 +707,7 @@ class PlayerActivity : Activity(), QuickSettingsHost {
             updateSkip(pos)
             updatePlayIcon()
             layoutMarkerBands()
+            updateStatsOverlay()
             if (chromeVisible && player?.isPlaying == true && !menuOpen && upNextSeconds < 0 &&
                 System.currentTimeMillis() > overlayUntil
             ) {
@@ -701,11 +725,12 @@ class PlayerActivity : Activity(), QuickSettingsHost {
     }
 
     private fun updateClock(remainingMs: Long) {
+        val fmt = if (clock24h) "H:mm" else "h:mm a"
         val now = Calendar.getInstance()
-        clockView.text = DateFormat.getTimeFormat(this).format(now.time)
+        clockView.text = DateFormat.format(fmt, now.time)
         if (remainingMs > 0) {
             val end = Calendar.getInstance().apply { timeInMillis = System.currentTimeMillis() + remainingMs }
-            endsView.text = "Ends at ${DateFormat.getTimeFormat(this).format(end.time)}"
+            endsView.text = "Ends at ${DateFormat.format(fmt, end.time)}"
         } else endsView.text = ""
     }
 
@@ -866,6 +891,19 @@ class PlayerActivity : Activity(), QuickSettingsHost {
         }
         place(introBand, MarkerKind.INTRO)
         place(creditsBand, MarkerKind.CREDITS)
+        val chapters = info?.chapters.orEmpty()
+        if (chapters.size <= 1) {
+            chapterTicksHost.removeAllViews()
+        } else if (chapterTicksHost.childCount != chapters.size - 1) {
+            chapterTicksHost.removeAllViews()
+            for (ch in chapters.drop(1)) {
+                val tick = View(this).apply { setBackgroundColor(alpha(Color.WHITE, 0.55f)) }
+                val lp = FrameLayout.LayoutParams(dp(2), dp(6), Gravity.START or Gravity.CENTER_VERTICAL).apply {
+                    leftMargin = ((ch.startMs.toFloat() / dur) * w).toInt().coerceIn(0, (w - dp(2)).coerceAtLeast(0))
+                }
+                chapterTicksHost.addView(tick, lp)
+            }
+        }
     }
 
     private fun updatePlayIcon() {
@@ -996,7 +1034,8 @@ class PlayerActivity : Activity(), QuickSettingsHost {
 
     private fun seekTo(absMs: Long) {
         val p = player ?: return
-        val target = absMs.coerceAtLeast(0)
+        val dur = (source?.durationMs ?: durationHint).coerceAtLeast(0L)
+        val target = if (dur > 1_000L) absMs.coerceIn(0L, dur - 1_000L) else absMs.coerceAtLeast(0L)
         if (source?.mode == StreamMode.TRANSCODE) {
             // Debounce stream restarts while holding L/R.
             pendingTranscodeMs = target
@@ -1010,10 +1049,10 @@ class PlayerActivity : Activity(), QuickSettingsHost {
         // Show chrome so the user sees how far they seeked; always focus scrubber (not Settings).
         showChrome(focusScrubber = true)
         // Optimistic scrub position while seeking
-        val dur = (source?.durationMs ?: durationHint).coerceAtLeast(1)
-        scrub.progress = ((target * 1000L) / dur).toInt().coerceIn(0, 1000)
+        val safeDur = dur.coerceAtLeast(1L)
+        scrub.progress = ((target * 1000L) / safeDur).toInt().coerceIn(0, 1000)
         timeNow.text = fmt(target)
-        timeLeft.text = "−${fmt((dur - target).coerceAtLeast(0))}"
+        timeLeft.text = "−${fmt((safeDur - target).coerceAtLeast(0))}"
         layoutScrubKnob()
     }
 
@@ -1057,9 +1096,10 @@ class PlayerActivity : Activity(), QuickSettingsHost {
         else finishPlayback()
     }
 
-    private fun openMenu(kind: Menu) {
+    private fun openMenu(kind: Menu, optionsFocusIndex: Int = 1) {
         menuOpen = true
         menuKind = kind
+        clearPanelFocusListener()
         railHost.removeAllViews()
         railHost.visibility = View.VISIBLE
         railHost.setBackgroundColor(alpha(Color.BLACK, 0.35f))
@@ -1069,10 +1109,18 @@ class PlayerActivity : Activity(), QuickSettingsHost {
             Menu.SUBS -> showSubsPanel()
             Menu.AUDIO -> showAudioPanel()
             Menu.QUALITY -> showQualityPanel()
-            Menu.OPTIONS -> showOptionsPanel()
+            Menu.CHAPTERS -> showChaptersPanel()
+            Menu.OPTIONS -> showOptionsPanel(optionsFocusIndex)
             Menu.NONE -> {}
         }
         showChrome()
+    }
+
+    private fun clearPanelFocusListener() {
+        val listener = panelFocusListener ?: return
+        panelFocusTree?.takeIf { it.isAlive }?.removeOnGlobalFocusChangeListener(listener)
+        panelFocusListener = null
+        panelFocusTree = null
     }
 
     private fun panelShell(title: String, body: LinearLayout, focusIndex: Int = 1): View {
@@ -1096,12 +1144,13 @@ class PlayerActivity : Activity(), QuickSettingsHost {
         })
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
         scroll.addView(body)
-        scroll.viewTreeObserver.addOnGlobalFocusChangeListener { _, focused ->
-            if (focused == null || focused === body) return@addOnGlobalFocusChangeListener
+        clearPanelFocusListener()
+        val listener = ViewTreeObserver.OnGlobalFocusChangeListener { _, focused ->
+            if (focused == null || focused === body) return@OnGlobalFocusChangeListener
             var cur: View? = focused
             var inside = false
             while (cur != null) { if (cur === body) { inside = true; break }; cur = cur.parent as? View }
-            if (!inside) return@addOnGlobalFocusChangeListener
+            if (!inside) return@OnGlobalFocusChangeListener
             scroll.post {
                 if (!focused.isAttachedToWindow) return@post
                 val rect = android.graphics.Rect(0, 0, focused.width, focused.height)
@@ -1110,6 +1159,9 @@ class PlayerActivity : Activity(), QuickSettingsHost {
                 scroll.requestChildRectangleOnScreen(body, rect, false)
             }
         }
+        panelFocusListener = listener
+        panelFocusTree = scroll.viewTreeObserver
+        scroll.viewTreeObserver.addOnGlobalFocusChangeListener(listener)
         panel.addView(scroll, llp(MATCH_PARENT, 0, 1f))
         railHost.addView(panel, flp(dp(300), WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
             topMargin = dp(48); rightMargin = dp(36)
@@ -1118,8 +1170,12 @@ class PlayerActivity : Activity(), QuickSettingsHost {
         return panel
     }
 
+    private fun audioSyncRowIndex(): Int = if (info?.chapters.orEmpty().isNotEmpty()) 5 else 4
+
     private fun showSettingsPanel() {
         offsetValueView = null
+        offsetBarFill = null
+        offsetBarKnob = null
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val subTitle = info?.subtitleTracks?.firstOrNull { it.id == subtitleId }?.title
             ?: if (subtitleId == null) "None" else "On"
@@ -1135,69 +1191,180 @@ class PlayerActivity : Activity(), QuickSettingsHost {
         body.addView(menuRow("Audio", audioTitle, rowTag = TAG_AUDIO) {
             menuFromSettings = true; openMenu(Menu.AUDIO)
         })
+        val chapters = info?.chapters.orEmpty()
+        if (chapters.isNotEmpty()) {
+            body.addView(menuRow("Chapters", "${chapters.size}", rowTag = TAG_CHAPTERS) {
+                menuFromSettings = true; openMenu(Menu.CHAPTERS)
+            })
+        }
         body.addView(menuRow("Playback Options", "", rowTag = TAG_OPTIONS) {
             menuFromSettings = true; openMenu(Menu.OPTIONS)
         })
+        body.addView(audioSyncHubRow())
+        val maxIdx = (body.childCount - 1).coerceAtLeast(0)
+        panelShell("Settings", body, focusIndex = settingsFocusIndex.coerceIn(0, maxIdx))
+    }
+
+    private fun audioSyncHubRow(): View {
         val off = prefs.audioOffsetMs
-        body.addView(menuRow("Audio sync", "$off ms", rowTag = TAG_OFFSET) {
-            // L/R nudge on the hub row; OK stays here
-        })
-        panelShell("Settings", body, focusIndex = settingsFocusIndex.coerceIn(0, 4))
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+            isFocusable = true
+            isClickable = true
+            tag = TAG_OFFSET
+        }
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleTv = text(14f, palette.text, MEDIUM, s = "Audio sync")
+        val valueTv = text(13f, palette.sub0, s = formatOffset(off)).also {
+            it.gravity = Gravity.END
+            offsetValueView = it
+        }
+        top.addView(titleTv, llp(0, WRAP, 1f))
+        top.addView(valueTv)
+        row.addView(top, llp(MATCH_PARENT, WRAP))
+
+        val barWrap = FrameLayout(this).apply {
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        val track = View(this).apply { background = rounded(alpha(palette.o0, 0.45f), dp(2).toFloat()) }
+        val centerTick = View(this).apply { setBackgroundColor(alpha(palette.sub0, 0.7f)) }
+        val fill = View(this).apply {
+            background = rounded(palette.accent, dp(2).toFloat())
+            offsetBarFill = this
+        }
+        val knob = View(this).apply {
+            background = circle(palette.accent)
+            offsetBarKnob = this
+        }
+        barWrap.addView(track, FrameLayout.LayoutParams(MATCH_PARENT, dp(4), Gravity.CENTER_VERTICAL))
+        barWrap.addView(centerTick, FrameLayout.LayoutParams(dp(2), dp(10), Gravity.CENTER))
+        barWrap.addView(fill, FrameLayout.LayoutParams(0, dp(4), Gravity.CENTER_VERTICAL))
+        barWrap.addView(knob, FrameLayout.LayoutParams(dp(10), dp(10), Gravity.START or Gravity.CENTER_VERTICAL))
+        row.addView(barWrap, llp(MATCH_PARENT, dp(20)))
+
+        val hintTv = text(10.5f, palette.sub0, s = "← → ±50 ms · OK reset")
+        row.addView(hintTv, llp(WRAP, WRAP))
+
+        fun paint(f: Boolean) {
+            row.background = rounded(if (f) palette.text else Color.TRANSPARENT, dp(10).toFloat())
+            titleTv.setTextColor(if (f) palette.base else palette.text)
+            valueTv.setTextColor(if (f) alpha(palette.base, 0.75f) else palette.sub0)
+            hintTv.setTextColor(if (f) alpha(palette.base, 0.7f) else palette.sub0)
+            track.background = rounded(if (f) alpha(palette.base, 0.25f) else alpha(palette.o0, 0.45f), dp(2).toFloat())
+            centerTick.setBackgroundColor(if (f) alpha(palette.base, 0.6f) else alpha(palette.sub0, 0.7f))
+            val accentCol = if (f) palette.base else palette.accent
+            fill.background = rounded(accentCol, dp(2).toFloat())
+            knob.background = circle(accentCol)
+        }
+        paint(false)
+        updateAudioSyncBar(off)
+        row.setOnFocusChangeListener { _, f -> paint(f) }
+        row.setOnClickListener {
+            prefs.audioOffsetMs = 0
+            delayProcessor.delayMs = 0
+            offsetValueView?.text = formatOffset(0)
+            updateAudioSyncBar(0)
+            toast("Audio sync reset to 0 ms")
+        }
+        return row
+    }
+
+    private fun formatOffset(ms: Int): String = when {
+        ms > 0 -> "+$ms ms"
+        else -> "$ms ms"
+    }
+
+    private fun updateAudioSyncBar(ms: Int) {
+        val knob = offsetBarKnob ?: return
+        val fill = offsetBarFill ?: return
+        val parent = knob.parent as? View ?: return
+        val w = parent.width
+        if (w <= 0) {
+            parent.post { updateAudioSyncBar(ms) }
+            return
+        }
+        val clamped = ms.coerceIn(-1000, 1000)
+        val frac = (clamped + 1000f) / 2000f
+        val kw = dp(10)
+        val center = w / 2
+        val knobLeft = ((w - kw) * frac).toInt().coerceIn(0, (w - kw).coerceAtLeast(0))
+        knob.layoutParams = (knob.layoutParams as FrameLayout.LayoutParams).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            leftMargin = knobLeft
+        }
+        val knobCenter = knobLeft + kw / 2
+        val fillLeft = minOf(center, knobCenter)
+        val fillWidth = kotlin.math.abs(knobCenter - center).coerceAtLeast(dp(2))
+        fill.layoutParams = (fill.layoutParams as FrameLayout.LayoutParams).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            leftMargin = fillLeft
+            width = fillWidth
+        }
     }
 
     private fun nudgeOffset(delta: Int) {
         prefs.audioOffsetMs = prefs.audioOffsetMs + delta
-        delayProcessor.delayMs = prefs.audioOffsetMs
-        offsetValueView?.text = "${prefs.audioOffsetMs} ms"
+        val ms = prefs.audioOffsetMs
+        delayProcessor.delayMs = ms
+        offsetValueView?.text = formatOffset(ms)
+        updateAudioSyncBar(ms)
     }
 
-    private fun applySubtitleSelection(exo: ExoPlayer) {
+    private fun applySubtitleSelection(exo: ExoPlayer, tracks: Tracks? = null) {
         val disable = subtitleId == null
-        exo.trackSelectionParameters = exo.trackSelectionParameters
+        var builder = exo.trackSelectionParameters
             .buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, disable)
-            .build()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+        if (!disable && tracks != null) {
+            findMatchingExoTrack(tracks, C.TRACK_TYPE_TEXT, info?.subtitleTracks.orEmpty(), subtitleId)?.let { target ->
+                builder = builder.setOverrideForType(TrackSelectionOverride(target.group.mediaTrackGroup, target.index))
+            }
+        }
+        exo.trackSelectionParameters = builder.build()
         playerView.subtitleView?.visibility = if (disable) View.GONE else View.VISIBLE
+    }
+
+    private data class ExoTrackCandidate(val group: Tracks.Group, val index: Int, val lang: String?)
+
+    private fun findMatchingExoTrack(
+        tracks: Tracks,
+        trackType: Int,
+        plexTracks: List<io.github.design_nexus.nexus.media.MediaTrack>,
+        selectedId: Int?,
+    ): ExoTrackCandidate? {
+        val selectedIdx = plexTracks.indexOfFirst { it.id == selectedId }
+        if (selectedIdx < 0) return null
+        val candidates = ArrayList<ExoTrackCandidate>()
+        for (g in tracks.groups) {
+            if (g.type != trackType) continue
+            for (i in 0 until g.length) candidates += ExoTrackCandidate(g, i, langKey(g.getTrackFormat(i).language))
+        }
+        if (candidates.isEmpty()) return null
+        if (candidates.size == plexTracks.size) return candidates[selectedIdx]
+        val want = langKey(plexTracks[selectedIdx].language) ?: return null
+        val same = candidates.filter { it.lang == want }
+        return when {
+            same.size == 1 -> same[0]
+            same.size > 1 -> {
+                val rank = plexTracks.take(selectedIdx + 1).count { langKey(it.language) == want } - 1
+                same.getOrNull(rank) ?: same[0]
+            }
+            else -> null
+        }
     }
 
     /**
      * Force ExoPlayer onto the audio track Plex has selected ([audioId]).
-     *
-     * Direct play serves the raw file — the `audioStreamID` query on the part URL is
-     * ignored by the server — so without this ExoPlayer picks the file's default/first
-     * track (e.g. French on a file whose default flag is French) no matter what the
-     * Audio panel or Plex's `selected` flag says. Transcode already returns only the
-     * chosen track, so a lone audio track is left alone.
      */
     private fun applyAudioSelection(exo: ExoPlayer, tracks: Tracks) {
         val plex = info?.audioTracks.orEmpty()
         if (plex.size < 2) return
-        val selectedIdx = plex.indexOfFirst { it.id == audioId }
-        if (selectedIdx < 0) return
-        data class Candidate(val group: Tracks.Group, val index: Int, val lang: String?)
-        val candidates = ArrayList<Candidate>()
-        for (g in tracks.groups) {
-            if (g.type != C.TRACK_TYPE_AUDIO) continue
-            for (i in 0 until g.length) candidates += Candidate(g, i, langKey(g.getTrackFormat(i).language))
-        }
-        if (candidates.isEmpty()) return
-        val target = when {
-            // File order from Plex and from the extractor agree; index is exact
-            // (also disambiguates two tracks in the same language).
-            candidates.size == plex.size -> candidates[selectedIdx]
-            else -> {
-                val want = langKey(plex[selectedIdx].language)
-                val same = if (want != null) candidates.filter { it.lang == want } else emptyList()
-                when {
-                    same.size == 1 -> same[0]
-                    same.size > 1 -> {
-                        val rank = plex.take(selectedIdx + 1).count { langKey(it.language) == want } - 1
-                        same.getOrNull(rank) ?: same[0]
-                    }
-                    else -> return
-                }
-            }
-        }
+        val target = findMatchingExoTrack(tracks, C.TRACK_TYPE_AUDIO, plex, audioId) ?: return
         if (target.group.isTrackSelected(target.index)) return
         exo.trackSelectionParameters = exo.trackSelectionParameters
             .buildUpon()
@@ -1236,10 +1403,20 @@ class PlayerActivity : Activity(), QuickSettingsHost {
                 startStream(source?.mode ?: StreamMode.DIRECT)
             }
         })
+        val embeddedPlexSubs = info?.subtitleTracks.orEmpty().filter { it.externalKey == null }
         for (t in info?.subtitleTracks.orEmpty()) {
             body.addView(menuRow(t.title, t.language, selected = t.id == subtitleId) {
-                subtitleId = t.id; closeMenu(); resumeMs = absolutePosition()
-                startStream(source?.mode ?: StreamMode.DIRECT)
+                subtitleId = t.id; closeMenu()
+                val exo = player
+                if (source?.mode == StreamMode.DIRECT && exo != null && t.externalKey == null &&
+                    findMatchingExoTrack(exo.currentTracks, C.TRACK_TYPE_TEXT, embeddedPlexSubs, t.id) != null
+                ) {
+                    applySubtitleSelection(exo, exo.currentTracks)
+                } else {
+                    if (source?.mode == StreamMode.DIRECT) toast("Using server subtitles")
+                    resumeMs = absolutePosition()
+                    startStream(StreamMode.TRANSCODE)
+                }
             })
         }
         panelShell("Subtitles", body, 0)
@@ -1251,8 +1428,14 @@ class PlayerActivity : Activity(), QuickSettingsHost {
         if (tracks.isEmpty()) body.addView(menuRow("Default audio", null, selected = true) {})
         for (t in tracks) {
             body.addView(menuRow(t.title, t.language, selected = t.id == audioId) {
-                audioId = t.id; closeMenu(); resumeMs = absolutePosition()
-                startStream(source?.mode ?: StreamMode.DIRECT)
+                audioId = t.id; closeMenu()
+                val exo = player
+                if (source?.mode == StreamMode.DIRECT && exo != null) {
+                    applyAudioSelection(exo, exo.currentTracks)
+                } else {
+                    resumeMs = absolutePosition()
+                    startStream(source?.mode ?: StreamMode.DIRECT)
+                }
             })
         }
         panelShell("Audio", body, 0)
@@ -1271,7 +1454,21 @@ class PlayerActivity : Activity(), QuickSettingsHost {
         panelShell("Quality", body, 0)
     }
 
-    private fun showOptionsPanel() {
+    private fun showChaptersPanel() {
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val chapters = info?.chapters.orEmpty()
+        val pos = absolutePosition()
+        val currentIdx = chapters.indexOfLast { it.startMs <= pos + 1_000L }.coerceAtLeast(0)
+        chapters.forEachIndexed { idx, ch ->
+            body.addView(menuRow(ch.title, fmt(ch.startMs), selected = idx == currentIdx) {
+                closeMenu()
+                seekTo(ch.startMs)
+            })
+        }
+        panelShell("Chapters", body, focusIndex = currentIdx)
+    }
+
+    private fun showOptionsPanel(focusIndex: Int = 1) {
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(text(11f, palette.sub0, BOLD, s = "SPEED").also {
             it.setPadding(dp(18), dp(8), dp(18), dp(4)); it.letterSpacing = 0.08f
@@ -1284,36 +1481,88 @@ class PlayerActivity : Activity(), QuickSettingsHost {
         body.addView(text(11f, palette.sub0, BOLD, s = "NEXT EPISODE & SKIP").also {
             it.setPadding(dp(18), dp(14), dp(18), dp(4)); it.letterSpacing = 0.08f
         })
+        val idxAutoplay = body.childCount
         body.addView(menuRow("Autoplay next", if (prefs.autoplayNext) "On" else "Off", selected = prefs.autoplayNext) {
-            prefs.autoplayNext = !prefs.autoplayNext; openMenu(Menu.OPTIONS)
+            prefs.autoplayNext = !prefs.autoplayNext; openMenu(Menu.OPTIONS, idxAutoplay)
         })
+        val idxIntro = body.childCount
         body.addView(menuRow("Auto-skip intros", if (prefs.autoSkipIntro) "On" else "Off", selected = prefs.autoSkipIntro) {
-            prefs.autoSkipIntro = !prefs.autoSkipIntro; openMenu(Menu.OPTIONS)
+            prefs.autoSkipIntro = !prefs.autoSkipIntro; openMenu(Menu.OPTIONS, idxIntro)
         })
+        val idxCredits = body.childCount
         body.addView(menuRow("Auto-skip credits", if (prefs.autoSkipCredits) "On" else "Off", selected = prefs.autoSkipCredits) {
-            prefs.autoSkipCredits = !prefs.autoSkipCredits; openMenu(Menu.OPTIONS)
+            prefs.autoSkipCredits = !prefs.autoSkipCredits; openMenu(Menu.OPTIONS, idxCredits)
         })
         val skipChoices = listOf(0, 3, 5, 10, 15)
         val skipLabel = if (prefs.autoSkipDelaySec == 0) "Instant" else "${prefs.autoSkipDelaySec} s"
+        val idxSkipDelay = body.childCount
         body.addView(menuRow("Auto-skip countdown", skipLabel) {
             val nextIdx = (skipChoices.indexOf(prefs.autoSkipDelaySec) + 1) % skipChoices.size
             prefs.autoSkipDelaySec = skipChoices[nextIdx]
-            openMenu(Menu.OPTIONS)
+            openMenu(Menu.OPTIONS, idxSkipDelay)
         })
         val upNextChoices = listOf(5, 10, 15, 20, 30)
+        val idxUpNextDelay = body.childCount
         body.addView(menuRow("Up Next countdown", "${prefs.upNextDelaySec} s") {
             val nextIdx = (upNextChoices.indexOf(prefs.upNextDelaySec) + 1) % upNextChoices.size
             prefs.upNextDelaySec = upNextChoices[nextIdx]
-            openMenu(Menu.OPTIONS)
+            openMenu(Menu.OPTIONS, idxUpNextDelay)
         })
-        panelShell("Playback Options", body, 1)
+        body.addView(text(11f, palette.sub0, BOLD, s = "DIAGNOSTICS").also {
+            it.setPadding(dp(18), dp(14), dp(18), dp(4)); it.letterSpacing = 0.08f
+        })
+        val idxStats = body.childCount
+        body.addView(menuRow("Playback Info", if (showStats) "On" else "Off", selected = showStats) {
+            showStats = !showStats
+            statsCard.visibility = if (showStats) View.VISIBLE else View.GONE
+            if (showStats) updateStatsOverlay()
+            openMenu(Menu.OPTIONS, idxStats)
+        })
+        panelShell("Playback Options", body, focusIndex)
+    }
+
+    private fun updateStatsOverlay() {
+        if (!showStats) return
+        val st = source
+        val i = info
+        val exo = player
+        val modeLabel = when (st?.mode) {
+            StreamMode.DIRECT -> "Direct Play"
+            StreamMode.TRANSCODE -> "Transcode (1080p)"
+            null -> "Loading…"
+        }
+        val vf = exo?.videoFormat
+        val videoText = when {
+            vf != null -> listOfNotNull(
+                if (vf.width > 0 && vf.height > 0) "${vf.width}×${vf.height}" else i?.videoResolution,
+                vf.codecs ?: vf.sampleMimeType?.substringAfter('/') ?: i?.videoCodec,
+                vf.frameRate.takeIf { it > 0f }?.let { "${"%.2f".format(it).trimEnd('0').trimEnd('.')} fps" },
+            ).joinToString(" · ")
+            else -> listOfNotNull(i?.videoResolution, i?.videoCodec).joinToString(" · ").ifEmpty { "—" }
+        }
+        val af = exo?.audioFormat
+        val audioText = when {
+            af != null -> listOfNotNull(
+                af.codecs ?: af.sampleMimeType?.substringAfter('/') ?: i?.audioCodec,
+                af.channelCount.takeIf { it > 0 }?.let { "${it}ch" },
+                af.sampleRate.takeIf { it > 0 }?.let { "${it / 1000} kHz" },
+            ).joinToString(" · ")
+            else -> listOfNotNull(i?.audioCodec, i?.audioChannels?.let { "${it}ch" }).joinToString(" · ").ifEmpty { "—" }
+        }
+        val bitrate = i?.bitrateKbps?.let { if (it >= 1000) "${"%.1f".format(it / 1000.0)} Mbps" else "$it kbps" }
+        statsCard.text = buildString {
+            append("Stream: ").append(modeLabel)
+            bitrate?.let { append(" · ").append(it) }
+            append("\nVideo:  ").append(videoText)
+            append("\nAudio:  ").append(audioText)
+            append("\nSpeed:  ").append(trimSpeed(speed)).append(" · Sync ").append(formatOffset(prefs.audioOffsetMs))
+        }
     }
 
     private fun menuRow(
         title: String,
         value: String?,
         selected: Boolean = false,
-        nyx: Boolean = false,
         rowTag: String? = null,
         action: () -> Unit,
     ): View {
@@ -1331,16 +1580,6 @@ class PlayerActivity : Activity(), QuickSettingsHost {
             gravity = Gravity.CENTER_VERTICAL
         }
         lab.addView(text(14f, palette.text, MEDIUM, s = title))
-        if (nyx) {
-            lab.addView(TextView(this).apply {
-                text = "NYX"
-                textSize = 9f
-                typeface = BOLD
-                setTextColor(palette.onAccent)
-                setPadding(dp(6), dp(2), dp(6), dp(2))
-                background = rounded(palette.accent, dp(4).toFloat())
-            }, llp(WRAP, WRAP) { marginStart = dp(8) })
-        }
         row.addView(lab, llp(0, WRAP, 1f))
         if (!value.isNullOrEmpty()) {
             val valueTv = text(13f, palette.sub0, s = value).also { it.gravity = Gravity.END }
@@ -1376,6 +1615,7 @@ class PlayerActivity : Activity(), QuickSettingsHost {
         menuOpen = false
         menuKind = Menu.NONE
         menuFromSettings = false
+        clearPanelFocusListener()
         railHost.visibility = View.GONE
         railHost.removeAllViews()
         showChrome(focusScrubber = true)
@@ -1463,6 +1703,7 @@ class PlayerActivity : Activity(), QuickSettingsHost {
     private fun finishPlayback() {
         if (ending) return
         ending = true
+        if (source != null) app.markMediaDirty()
         report(TimelineState.STOPPED)
         source?.takeIf { it.mode == StreamMode.TRANSCODE }?.let { s ->
             app.scope.launch { runCatching { app.plex.stopPlaybackSession(s.sessionId) } }
@@ -1515,6 +1756,8 @@ class PlayerActivity : Activity(), QuickSettingsHost {
         overlay = v
         chrome.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         railHost.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        skipBand.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        upNextHost?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         overlayHost.addView(v, flp(MATCH, MATCH))
     }
 
@@ -1524,6 +1767,8 @@ class PlayerActivity : Activity(), QuickSettingsHost {
         overlay = null
         chrome.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         railHost.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        skipBand.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        upNextHost?.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         val ret = overlayReturn?.takeIf { it.isAttachedToWindow }
         overlayReturn = null
         if (ret != null) ret.requestFocus() else root.requestFocus()
@@ -1589,7 +1834,7 @@ class PlayerActivity : Activity(), QuickSettingsHost {
         if (menuOpen) {
             when (menuKind) {
                 Menu.SETTINGS -> if (handleSettingsKeys(KeyEvent.KEYCODE_BACK)) return true
-                Menu.QUALITY, Menu.OPTIONS, Menu.AUDIO, Menu.SUBS -> if (handleSubmenuKeys(KeyEvent.KEYCODE_BACK)) return true
+                Menu.QUALITY, Menu.OPTIONS, Menu.AUDIO, Menu.SUBS, Menu.CHAPTERS -> if (handleSubmenuKeys(KeyEvent.KEYCODE_BACK)) return true
                 Menu.NONE -> {}
             }
             return false
@@ -1661,7 +1906,7 @@ class PlayerActivity : Activity(), QuickSettingsHost {
         if (menuOpen) {
             when (menuKind) {
                 Menu.SETTINGS -> if (handleSettingsKeys(key)) return true
-                Menu.QUALITY, Menu.OPTIONS, Menu.AUDIO, Menu.SUBS -> if (handleSubmenuKeys(key)) return true
+                Menu.QUALITY, Menu.OPTIONS, Menu.AUDIO, Menu.SUBS, Menu.CHAPTERS -> if (handleSubmenuKeys(key)) return true
                 Menu.NONE -> {}
             }
             return super.dispatchKeyEvent(event)
@@ -1795,7 +2040,7 @@ class PlayerActivity : Activity(), QuickSettingsHost {
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
                 when (tag) {
                     TAG_OFFSET -> { nudgeOffset(PlaybackPrefs.NUDGE_MS); return true }
-                    TAG_QUALITY, TAG_SUBS, TAG_AUDIO, TAG_OPTIONS -> {
+                    TAG_QUALITY, TAG_SUBS, TAG_AUDIO, TAG_CHAPTERS, TAG_OPTIONS -> {
                         focus?.performClick(); return true // drill in only
                     }
                     else -> return true
@@ -1806,8 +2051,10 @@ class PlayerActivity : Activity(), QuickSettingsHost {
                 return false // focus next row
             }
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                // OK selects / opens; on Audio sync L/R already nudge — stay
-                if (tag == TAG_OFFSET) return true
+                if (tag == TAG_OFFSET) {
+                    focus?.performClick()
+                    return true
+                }
                 return false // let click open submenu
             }
         }
@@ -1819,12 +2066,14 @@ class PlayerActivity : Activity(), QuickSettingsHost {
             KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_DPAD_LEFT -> {
                 // Left / Back = go back out (never select)
                 if (menuFromSettings) {
+                    val hasChapters = info?.chapters.orEmpty().isNotEmpty()
                     settingsFocusIndex = when (menuKind) {
                         Menu.QUALITY -> 0
                         Menu.SUBS -> 1
                         Menu.AUDIO -> 2
-                        Menu.OPTIONS -> 3
-                        else -> 4
+                        Menu.CHAPTERS -> 3
+                        Menu.OPTIONS -> if (hasChapters) 4 else 3
+                        else -> audioSyncRowIndex()
                     }
                     openMenu(Menu.SETTINGS)
                 } else closeMenu()
@@ -1844,8 +2093,19 @@ class PlayerActivity : Activity(), QuickSettingsHost {
             upNextSeconds >= 0 -> cancelUpNext(startNext = false)
             menuOpen -> {
                 when (menuKind) {
-                    Menu.QUALITY, Menu.OPTIONS, Menu.AUDIO, Menu.SUBS -> {
-                        if (menuFromSettings) openMenu(Menu.SETTINGS) else closeMenu()
+                    Menu.QUALITY, Menu.OPTIONS, Menu.AUDIO, Menu.SUBS, Menu.CHAPTERS -> {
+                        if (menuFromSettings) {
+                            val hasChapters = info?.chapters.orEmpty().isNotEmpty()
+                            settingsFocusIndex = when (menuKind) {
+                                Menu.QUALITY -> 0
+                                Menu.SUBS -> 1
+                                Menu.AUDIO -> 2
+                                Menu.CHAPTERS -> 3
+                                Menu.OPTIONS -> if (hasChapters) 4 else 3
+                                else -> audioSyncRowIndex()
+                            }
+                            openMenu(Menu.SETTINGS)
+                        } else closeMenu()
                     }
                     else -> closeMenu()
                 }
@@ -1862,7 +2122,8 @@ class PlayerActivity : Activity(), QuickSettingsHost {
             main.post(tick)
             if (needsResumeOnStart && !isFinishing && !ending) {
                 needsResumeOnStart = false
-                startStream(if (forceTranscode || !prefs.preferDirectPlay) StreamMode.TRANSCODE else StreamMode.DIRECT)
+                if (info == null) loadAndPlay()
+                else startStream(if (forceTranscode || !prefs.preferDirectPlay) StreamMode.TRANSCODE else StreamMode.DIRECT)
             }
         }
     }
@@ -1892,7 +2153,9 @@ class PlayerActivity : Activity(), QuickSettingsHost {
         main.removeCallbacks(bufferingWatchdog)
         main.removeCallbacks(transcodeSeekRunnable)
         main.removeCallbacks(upNextTick)
+        clearPanelFocusListener()
         if (!ending) {
+            if (source != null) app.markMediaDirty()
             report(TimelineState.STOPPED)
             source?.takeIf { it.mode == StreamMode.TRANSCODE }?.let { s ->
                 app.scope.launch { runCatching { app.plex.stopPlaybackSession(s.sessionId) } }
@@ -1919,9 +2182,9 @@ class PlayerActivity : Activity(), QuickSettingsHost {
         private const val TAG_QUALITY = "quality"
         private const val TAG_SUBS = "subs"
         private const val TAG_AUDIO = "audio"
+        private const val TAG_CHAPTERS = "chapters"
         private const val TAG_OPTIONS = "options"
         private const val TAG_OFFSET = "offset"
-        private const val UP_NEXT_COUNTDOWN_SEC = 15
         private const val BUFFERING_TIMEOUT_MS = 15_000L
     }
 }

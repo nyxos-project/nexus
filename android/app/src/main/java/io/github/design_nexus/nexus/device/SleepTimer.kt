@@ -1,8 +1,11 @@
 package io.github.design_nexus.nexus.device
 
+import android.content.Context
+import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import io.github.design_nexus.nexus.ui.HomeActivity
 
 /**
  * In-app sleep countdown. On fire it starts Ambient black — a third-party app cannot
@@ -34,6 +37,24 @@ object SleepTimer {
         pending = null
         fireAtElapsed = 0L
         onFire = null
+    }
+
+    /**
+     * Schedule [minutes] from now using [Context.getApplicationContext] so no Activity is leaked.
+     * On expiry, brings [HomeActivity] forward with [HomeActivity.EXTRA_START_SLEEP_AMBIENT].
+     */
+    fun scheduleForApp(context: Context, minutes: Int) {
+        val appCtx = context.applicationContext
+        schedule(minutes) {
+            val intent = Intent(appCtx, HomeActivity::class.java)
+                .addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                )
+                .putExtra(HomeActivity.EXTRA_START_SLEEP_AMBIENT, true)
+            runCatching { appCtx.startActivity(intent) }
+        }
     }
 
     /**

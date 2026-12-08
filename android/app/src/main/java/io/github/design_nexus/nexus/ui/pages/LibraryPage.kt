@@ -11,6 +11,7 @@ import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.recyclerview.widget.GridLayoutManager
@@ -37,6 +38,7 @@ import io.github.design_nexus.nexus.ui.MEDIUM
 import io.github.design_nexus.nexus.ui.MenuPanel
 import io.github.design_nexus.nexus.ui.Page
 import io.github.design_nexus.nexus.ui.Palette
+import io.github.design_nexus.nexus.ui.PillButton
 import io.github.design_nexus.nexus.ui.RowData
 import io.github.design_nexus.nexus.ui.RowHost
 import io.github.design_nexus.nexus.ui.WRAP
@@ -92,32 +94,61 @@ class LibraryPage(a: HomeActivity, private val kind: Kind) : Page(a), RowHost {
                             return true
                         }
                     }
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
                         if (chips.hasFocus()) {
-                            val last = chips.getChildAt(chips.childCount - 1)
-                            if (last?.hasFocus() == true) {
-                                if (alphaScroll.visibility == View.VISIBLE) {
-                                    val target = alphaViews[activeAlpha] ?: alphaViews["#"]
-                                    if (target != null && !target.requestFocus()) {
-                                        alphaRail.post { target.requestFocus() }
-                                    }
-                                }
+                            if (focusFirstGridItem()) return true
+                            if (retryBtn.visibility == View.VISIBLE) {
+                                retryBtn.requestFocus()
                                 return true
                             }
+                            return true
+                        }
+                        if (alphaRail.hasFocus() && alphaRail.getChildAt(alphaRail.childCount - 1)?.hasFocus() == true) {
+                            return true
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (chips.hasFocus()) {
+                            val idx = (0 until chips.childCount).indexOfFirst { chips.getChildAt(it).hasFocus() }
+                            if (idx >= 0 && idx < chips.childCount - 1) {
+                                chips.getChildAt(idx + 1)?.requestFocus()
+                            } else if (alphaScroll.visibility == View.VISIBLE) {
+                                val target = alphaViews[activeAlpha] ?: alphaViews["#"]
+                                if (target != null && !target.requestFocus()) {
+                                    alphaRail.post { target.requestFocus() }
+                                }
+                            }
+                            return true
                         }
                         if (alphaRail.hasFocus()) return true
                         if (grid.hasFocus()) {
                             val focused = grid.focusedChild
                             val pos = if (focused != null) grid.getChildAdapterPosition(focused) else RecyclerView.NO_POSITION
-                            if (pos >= 0 && (pos % 7 == 6 || pos == adapter.itemCount - 1)) {
+                            if (pos < 0) return true
+                            if (pos % 7 == 6 || pos >= adapter.itemCount - 1) {
                                 if (alphaScroll.visibility == View.VISIBLE) focusAlphaForPosition(pos)
-                                return true
+                            } else {
+                                (grid.layoutManager as GridLayoutManager).findViewByPosition(pos + 1)?.requestFocus()
                             }
+                            return true
                         }
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        if (chips.hasFocus()) {
+                            val idx = (0 until chips.childCount).indexOfFirst { chips.getChildAt(it).hasFocus() }
+                            if (idx > 0) chips.getChildAt(idx - 1)?.requestFocus()
+                            return true
+                        }
                         if (alphaRail.hasFocus()) {
                             focusGridFromAlpha()
+                            return true
+                        }
+                        if (grid.hasFocus()) {
+                            val focused = grid.focusedChild
+                            val pos = if (focused != null) grid.getChildAdapterPosition(focused) else RecyclerView.NO_POSITION
+                            if (pos > 0 && pos % 7 != 0) {
+                                (grid.layoutManager as GridLayoutManager).findViewByPosition(pos - 1)?.requestFocus()
+                            }
                             return true
                         }
                     }
@@ -130,7 +161,25 @@ class LibraryPage(a: HomeActivity, private val kind: Kind) : Page(a), RowHost {
     private val title = a.text(30f, palette.text, BOLD, s = if (kind == Kind.MOVIES) "Movies" else "TV Shows")
     private val count = a.text(13f, palette.sub0)
     private val chips = hlinear(a)
-    private val grid = RecyclerView(a)
+    private val grid = object : RecyclerView(a) {
+        override fun focusSearch(focused: View, direction: Int): View? {
+            if (direction == View.FOCUS_LEFT || direction == View.FOCUS_RIGHT) {
+                val pos = getChildAdapterPosition(focused)
+                if (pos >= 0) {
+                    if (direction == View.FOCUS_LEFT) {
+                        return if (pos % 7 == 0) focused
+                        else (layoutManager as GridLayoutManager).findViewByPosition(pos - 1) ?: focused
+                    }
+                    if (direction == View.FOCUS_RIGHT) {
+                        return if (pos % 7 == 6 || pos >= this@LibraryPage.adapter.itemCount - 1) focused
+                        else (layoutManager as GridLayoutManager).findViewByPosition(pos + 1) ?: focused
+                    }
+                }
+                return focused
+            }
+            return super.focusSearch(focused, direction)
+        }
+    }
     private val alphaScroll = object : ScrollView(a) {
         override fun requestChildRectangleOnScreen(child: View, rectangle: Rect, immediate: Boolean) = false
     }.apply {
@@ -145,10 +194,15 @@ class LibraryPage(a: HomeActivity, private val kind: Kind) : Page(a), RowHost {
     private var activeAlpha: String? = null
     private val adapter = CellAdapter(this, CardStyle.POSTER, captions = true)
     private val handler = Handler(Looper.getMainLooper())
+    private val spinner = ProgressBar(a).apply { isIndeterminate = true; visibility = View.GONE }
+    private val statusBox = vlinear(a).apply { gravity = Gravity.CENTER_HORIZONTAL; visibility = View.GONE }
+    private val statusText = a.text(14f, palette.sub0, lines = 2).apply { gravity = Gravity.CENTER }
+    private val retryBtn = PillButton(a, palette, "Retry", primary = true, reduceMotion = reduceMotion)
 
     private var libraries: List<Library> = emptyList()
     private var library: Library? = null
     private var genre: String? = null
+    private var unwatchedOnly = false
     private var collectionsMode = false
     private var sort = SortOrder.RECENTLY_ADDED
     private val items = ArrayList<MediaItem>()
@@ -213,6 +267,16 @@ class LibraryPage(a: HomeActivity, private val kind: Kind) : Page(a), RowHost {
                 rightMargin = a.dp(12)
             },
         )
+        root.addView(spinner, flp(a.dp(40), a.dp(40), Gravity.CENTER).apply { topMargin = a.dp(60) })
+        statusBox.addView(statusText, llp(a.dp(420), WRAP) { bottomMargin = a.dp(14) })
+        retryBtn.setOnClickListener { reload() }
+        retryBtn.setOnKeyListener { _, code, e ->
+            if (e.action == KeyEvent.ACTION_DOWN && code == KeyEvent.KEYCODE_DPAD_UP) {
+                focusSelectedChip(); true
+            } else false
+        }
+        statusBox.addView(retryBtn, llp(WRAP, a.dp(38)))
+        root.addView(statusBox, flp(WRAP, WRAP, Gravity.CENTER).apply { topMargin = a.dp(60) })
     }
 
     private fun buildAlphaRail() {
@@ -329,6 +393,10 @@ class LibraryPage(a: HomeActivity, private val kind: Kind) : Page(a), RowHost {
 
     override fun onHide() {
         handler.removeCallbacksAndMessages(null)
+    }
+
+    override fun onTabLeave() {
+        handler.removeCallbacksAndMessages(null)
         suppressLoadMore = true
         grid.stopScroll()
         (grid.layoutManager as GridLayoutManager).scrollToPositionWithOffset(0, 0)
@@ -336,6 +404,24 @@ class LibraryPage(a: HomeActivity, private val kind: Kind) : Page(a), RowHost {
         activeAlpha = items.firstOrNull()?.let { alphaForTitle(it.title) }
         repaintAlpha()
         suppressLoadMore = false
+    }
+
+    override fun onBack(): Boolean {
+        if (collectionsMode || genre != null || unwatchedOnly) {
+            collectionsMode = false
+            genre = null
+            unwatchedOnly = false
+            repaint()
+            reload()
+            focusSelectedChip()
+            return true
+        }
+        if (grid.computeVerticalScrollOffset() > 0) {
+            grid.scrollToPosition(0)
+            grid.post { focusFirstGridItem() }
+            return true
+        }
+        return false
     }
 
     private fun start() {
@@ -378,8 +464,9 @@ class LibraryPage(a: HomeActivity, private val kind: Kind) : Page(a), RowHost {
             )
         }
         if (libraries.size > 1) for (l in libraries) add(l.title, l == library) { library = l; genre = null; collectionsMode = false; start2() }
-        add("All", genre == null && !collectionsMode) { genre = null; collectionsMode = false; reload(); repaint() }
-        if (kind == Kind.MOVIES) add("Collections", collectionsMode) { collectionsMode = true; genre = null; reload(); repaint() }
+        add("All", genre == null && !collectionsMode && !unwatchedOnly) { genre = null; collectionsMode = false; unwatchedOnly = false; reload(); repaint() }
+        add("Unwatched", unwatchedOnly) { unwatchedOnly = !unwatchedOnly; collectionsMode = false; reload(); repaint() }
+        if (kind == Kind.MOVIES) add("Collections", collectionsMode) { collectionsMode = true; genre = null; unwatchedOnly = false; reload(); repaint() }
         for (g in orderGenres(genres)) add(g, g == genre) { genre = g; collectionsMode = false; reload(); repaint() }
     }
 
@@ -403,7 +490,8 @@ class LibraryPage(a: HomeActivity, private val kind: Kind) : Page(a), RowHost {
             val t = c.text.toString()
             c.selectedChip = when {
                 t.startsWith("Sort:") -> { c.text = "Sort: ${sortLabel()}"; false }
-                t == "All" -> genre == null && !collectionsMode
+                t == "All" -> genre == null && !collectionsMode && !unwatchedOnly
+                t == "Unwatched" -> unwatchedOnly
                 t == "Collections" -> collectionsMode
                 libraries.any { it.title == t } -> library?.title == t
                 else -> t == genre
@@ -418,30 +506,43 @@ class LibraryPage(a: HomeActivity, private val kind: Kind) : Page(a), RowHost {
         SortOrder.RATING -> "Rating"
     }
 
-    private fun cacheKey() = "lib:${library?.id}:$sort:$genre:$collectionsMode"
+    private fun cacheKey() = "lib:${library?.id}:$sort:$genre:$collectionsMode:$unwatchedOnly"
 
     private fun reload() {
         loading?.cancel()
         items.clear()
         total = 0
         totalKnown = false
+        statusBox.visibility = View.GONE
+        spinner.visibility = View.GONE
         focus.forget("grid")
         val lib = library ?: run { count.text = "No ${title.text.toString().lowercase()} library on this server"; publish(); return }
         loading = a.scope.launch {
             withContext(Dispatchers.IO) { a.app.cache.get(cacheKey()) }?.let { cached -> items.addAll(cached); total = cached.size; publish() }
+            if (items.isEmpty()) spinner.visibility = View.VISIBLE
             try {
                 if (collectionsMode) {
                     val list = provider.row(RowQuery(RowSource.COLLECTIONS, lib.id, limit = 200))
                     items.clear(); items.addAll(list); total = list.size
                 } else {
-                    val page = provider.browse(lib.id, sort, genre, 0, PAGE)
+                    val page = provider.browse(lib.id, sort, genre, 0, PAGE, unwatchedOnly)
                     items.clear(); items.addAll(page.items); total = page.total
                 }
                 totalKnown = true
+                spinner.visibility = View.GONE
                 withContext(Dispatchers.IO) { a.app.cache.put(cacheKey(), items.take(PAGE)) }
                 publish()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {
-                publish()
+                spinner.visibility = View.GONE
+                if (items.isEmpty()) {
+                    statusText.text = "Couldn't reach Plex right now."
+                    statusBox.visibility = View.VISIBLE
+                    publish(allowAutoFocus = false)
+                } else {
+                    publish()
+                }
             }
         }
     }
@@ -451,7 +552,7 @@ class LibraryPage(a: HomeActivity, private val kind: Kind) : Page(a), RowHost {
         val lib = library ?: return
         if (items.size >= total) return
         loading = a.scope.launch {
-            runCatching { provider.browse(lib.id, sort, genre, items.size, PAGE) }.onSuccess { p ->
+            runCatching { provider.browse(lib.id, sort, genre, items.size, PAGE, unwatchedOnly) }.onSuccess { p ->
                 items.addAll(p.items); total = p.total; publish(allowAutoFocus = false)
             }
         }
@@ -485,7 +586,7 @@ class LibraryPage(a: HomeActivity, private val kind: Kind) : Page(a), RowHost {
         loading = a.scope.launch {
             try {
                 if (items.isEmpty() || !totalKnown) {
-                    val firstPage = provider.browse(lib.id, SortOrder.TITLE, genre, 0, JUMP_PAGE)
+                    val firstPage = provider.browse(lib.id, SortOrder.TITLE, genre, 0, JUMP_PAGE, unwatchedOnly)
                     items.clear()
                     items.addAll(firstPage.items)
                     total = firstPage.total
@@ -494,7 +595,7 @@ class LibraryPage(a: HomeActivity, private val kind: Kind) : Page(a), RowHost {
                 while (items.size < total) {
                     val found = findLetterIndexIn(items, letter)
                     if (found != null && items.size - found >= PAGE) break
-                    val page = provider.browse(lib.id, SortOrder.TITLE, genre, items.size, JUMP_PAGE)
+                    val page = provider.browse(lib.id, SortOrder.TITLE, genre, items.size, JUMP_PAGE, unwatchedOnly)
                     if (page.items.isEmpty()) break
                     items.addAll(page.items)
                     total = page.total
@@ -545,7 +646,7 @@ class LibraryPage(a: HomeActivity, private val kind: Kind) : Page(a), RowHost {
     private fun publish(allowAutoFocus: Boolean = true) {
         val noun = when { collectionsMode -> "collections"; kind == Kind.MOVIES -> "movies"; else -> "shows" }
         count.text = if (total > 0) "${"%,d".format(total)} $noun" else if (library == null) count.text else "Nothing here yet"
-        val showAlpha = sort == SortOrder.TITLE && items.isNotEmpty()
+        val showAlpha = sort == SortOrder.TITLE && !collectionsMode && items.isNotEmpty()
         alphaScroll.visibility = if (showAlpha) View.VISIBLE else View.GONE
         grid.setPadding(a.dp(48), a.dp(14), a.dp(if (showAlpha) 56 else 48), a.dp(40))
         adapter.submit(RowData("grid", "", CardStyle.POSTER, items.map { Cell.Media(it) }))
@@ -577,6 +678,7 @@ class LibraryPage(a: HomeActivity, private val kind: Kind) : Page(a), RowHost {
         if (i.kind != MediaKind.COLLECTION) items += MenuPanel.Item(if (i.watched) "Mark as unwatched" else "Mark as watched") {
             a.scope.launch {
                 runCatching { provider.setWatched(i, !i.watched) }.onFailure { a.toast("Couldn't update watched state") }
+                a.app.markMediaDirty()
                 reload()
             }
         }

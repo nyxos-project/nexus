@@ -157,11 +157,8 @@ class SeerrProvider(
         }
     }
 
-    fun disconnect() {
+    suspend fun disconnect() {
         val s = session
-        if (s?.sessionCookie != null) {
-            runCatching { requireClient(s).logout() }
-        }
         store.saveSeerr(null)
         rowCache.clear()
         mediaInfoCache.clear()
@@ -170,6 +167,11 @@ class SeerrProvider(
         tvGenreMap = emptyMap()
         genresLoadedAt = 0L
         _status.value = ProviderStatus.Unconfigured
+        if (s?.sessionCookie != null) {
+            withContext(Dispatchers.IO) {
+                runCatching { requireClient(s).logout() }
+            }
+        }
     }
 
     fun cachedMediaInfo(item: MediaItem): SeerrMediaInfo? = mediaInfoCache[item.key]
@@ -308,7 +310,7 @@ class SeerrProvider(
         else -> trending()
     }.take(query.limit)
 
-    override suspend fun browse(libraryId: String, sort: SortOrder, genre: String?, offset: Int, limit: Int): Page =
+    override suspend fun browse(libraryId: String, sort: SortOrder, genre: String?, offset: Int, limit: Int, unwatchedOnly: Boolean): Page =
         Page(emptyList(), 0, offset)
 
     override suspend fun genres(libraryId: String): List<String> = allGenres().map { it.name }

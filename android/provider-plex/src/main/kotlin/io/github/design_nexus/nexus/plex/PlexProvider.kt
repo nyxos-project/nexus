@@ -292,14 +292,19 @@ class PlexProvider(
         RowSource.LIBRARY -> query.libraryId?.let { browse(it, SortOrder.RECENTLY_ADDED, null, 0, query.limit).items } ?: emptyList()
         RowSource.GENRE -> {
             val genre = query.genre ?: return emptyList()
-            librariesOf(MediaKind.MOVIE, query.libraryId).flatMap { l -> browse(l.id, SortOrder.RECENTLY_ADDED, genre, 0, query.limit).items }.take(query.limit)
+            val targetLibs = if (query.libraryId != null) {
+                libraries().filter { it.id == query.libraryId }
+            } else {
+                librariesOf(MediaKind.MOVIE, null)
+            }
+            targetLibs.flatMap { l -> browse(l.id, SortOrder.RECENTLY_ADDED, genre, 0, query.limit).items }.take(query.limit)
         }
     }
 
-    override suspend fun browse(libraryId: String, sort: SortOrder, genre: String?, offset: Int, limit: Int): Page {
+    override suspend fun browse(libraryId: String, sort: SortOrder, genre: String?, offset: Int, limit: Int, unwatchedOnly: Boolean): Page {
         val lib = libraries().firstOrNull { it.id == libraryId } ?: return Page(emptyList(), 0, offset)
         val key = genre?.let { g -> genreMap(lib)[g] ?: return Page(emptyList(), 0, offset) }
-        return call { it.browse(lib, sort, key, offset, limit) }
+        return call { it.browse(lib, sort, key, offset, limit, unwatchedOnly) }
     }
 
     private suspend fun genreMap(lib: Library): Map<String, String> =

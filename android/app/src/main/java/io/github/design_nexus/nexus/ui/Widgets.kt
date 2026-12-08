@@ -82,21 +82,35 @@ class Chip(ctx: Context, private val p: Palette, label: String, selected: Boolea
 }
 
 /** A settings line: title and description on the left, a value or switch on the right. */
-class SettingRow(ctx: Context, private val p: Palette, title: String, desc: String? = null) : LinearLayout(ctx) {
+class SettingRow(ctx: Context, private val p: Palette, title: String, desc: String? = null, iconRes: Int? = null) : LinearLayout(ctx) {
     val title: TextView = ctx.text(14f, p.text, MEDIUM, s = title)
-    val desc: TextView = ctx.text(11f, p.sub0, s = desc ?: "")
+    val desc: TextView = ctx.text(11f, p.sub0, lines = 3, s = desc ?: "")
     val value: TextView = ctx.text(12.5f, p.sub0)
+    private val indicator = View(ctx)
+    private val iconView = iconRes?.let { res -> ImageView(ctx).apply { setImageResource(res) } }
     private val toggle = View(ctx)
     private val knob = View(ctx)
     private val toggleBox = FrameLayout(ctx)
     var on: Boolean? = null
         set(v) { field = v; paint(hasFocus()) }
+    var active: Boolean = false
+        set(v) { if (field != v) { field = v; paint(hasFocus()) } }
+    var readOnly: Boolean = false
+        set(v) {
+            field = v
+            isFocusable = !v
+            isClickable = !v
+            paint(hasFocus())
+        }
 
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(14), dp(9), dp(14), dp(9))
+        setPadding(dp(12), dp(9), dp(14), dp(9))
         minimumHeight = dp(46)
+        indicator.visibility = GONE
+        addView(indicator, llp(dp(3), dp(18)) { marginEnd = dp(8) })
+        iconView?.let { addView(it, llp(dp(16), dp(16)) { marginEnd = dp(10) }) }
         val col = vlinear(ctx)
         col.addView(this.title)
         if (desc != null) col.addView(this.desc, llp(WRAP, WRAP) { topMargin = dp(3) })
@@ -116,10 +130,30 @@ class SettingRow(ctx: Context, private val p: Palette, title: String, desc: Stri
     }
 
     private fun paint(focused: Boolean) {
-        background = if (focused) rounded(p.text, dp(10).toFloat()) else null
-        title.setTextColor(if (focused) p.base else p.text)
+        background = when {
+            focused -> rounded(p.text, dp(10).toFloat())
+            active -> rounded(alpha(p.accent, 0.16f), dp(10).toFloat())
+            else -> null
+        }
+        indicator.visibility = if (active && !focused) VISIBLE else GONE
+        if (active && !focused) indicator.background = rounded(p.accent, dp(2).toFloat())
+        title.setTextColor(
+            when {
+                focused -> p.base
+                active -> p.text
+                readOnly -> p.sub1
+                else -> p.text
+            },
+        )
         desc.setTextColor(if (focused) alpha(p.base, 0.75f) else p.sub0)
-        value.setTextColor(if (focused) alpha(p.base, 0.8f) else p.sub0)
+        value.setTextColor(if (focused) alpha(p.base, 0.8f) else if (readOnly) p.sub1 else p.sub0)
+        iconView?.imageTintList = ColorStateList.valueOf(
+            when {
+                focused -> p.base
+                active -> p.accent
+                else -> p.sub0
+            },
+        )
         val o = on
         toggleBox.visibility = if (o == null) GONE else VISIBLE
         if (o != null) {

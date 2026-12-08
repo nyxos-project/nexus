@@ -24,7 +24,7 @@ interface MediaProvider {
 
     suspend fun libraries(): List<Library>
     suspend fun row(query: RowQuery): List<MediaItem>
-    suspend fun browse(libraryId: String, sort: SortOrder, genre: String?, offset: Int, limit: Int): Page
+    suspend fun browse(libraryId: String, sort: SortOrder, genre: String?, offset: Int, limit: Int, unwatchedOnly: Boolean = false): Page
     suspend fun genres(libraryId: String): List<String>
     suspend fun details(item: MediaItem): MediaDetails
     suspend fun children(item: MediaItem): List<MediaItem>
@@ -94,6 +94,8 @@ data class MediaTrack(
     val title: String,
     val language: String? = null,
     val selected: Boolean = false,
+    val codec: String? = null,
+    val externalKey: String? = null,
 )
 
 data class Chapter(val title: String, val startMs: Long)
@@ -111,4 +113,9 @@ data class PlayInfo(
     val next: MediaItem? = null,
     /** Previous episode when this item is an episode; null for movies or the first episode. */
     val previous: MediaItem? = null,
+    val videoCodec: String? = null,
+    val videoResolution: String? = null,
+    val audioCodec: String? = null,
+    val audioChannels: Int? = null,
+    val bitrateKbps: Int? = null,
 )

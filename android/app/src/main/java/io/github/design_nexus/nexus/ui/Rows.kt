@@ -6,6 +6,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import coil3.ImageLoader
@@ -48,7 +49,7 @@ interface RowHost {
 /** Binds artwork for an app tile off the main thread. */
 fun bindApp(host: RowHost, tile: AppTile, entry: AppEntry, caption: Boolean) {
     tile.pkg = entry.pkg
-    tile.setPlaceholder(entry.label)
+    tile.setPlaceholder(entry.label, caption)
     host.scope.launch {
         val (art, banner) = withContext(Dispatchers.IO) { host.appRepo.artwork(entry) to host.appRepo.hasBanner(entry) }
         if (tile.pkg == entry.pkg) tile.bind(entry.label, art, banner, caption)
@@ -65,6 +66,10 @@ class CellAdapter(private val host: RowHost, private val style: CardStyle, priva
 
     fun submit(r: RowData) {
         val old = row.cells
+        if (old == r.cells) {
+            row = r
+            return
+        }
         row = r
         val oldKeys = old.map { it.key }
         val newKeys = r.cells.map { it.key }
@@ -119,8 +124,20 @@ class CellAdapter(private val host: RowHost, private val style: CardStyle, priva
             if (pos < 0) return@setOnKeyListener false
             when (code) {
                 KeyEvent.KEYCODE_MENU -> true // handled on UP
-                KeyEvent.KEYCODE_DPAD_LEFT -> pos == 0 // stop at start — no jump to another row
-                KeyEvent.KEYCODE_DPAD_RIGHT -> pos >= row.cells.size - 1 // stop at end
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    val rv = rowView
+                    if (rv != null) {
+                        rv.stepHorizontal(pos, -1, fast = e.repeatCount > 0)
+                        true
+                    } else pos == 0
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    val rv = rowView
+                    if (rv != null) {
+                        rv.stepHorizontal(pos, 1, fast = e.repeatCount > 0)
+                        true
+                    } else pos >= row.cells.size - 1
+                }
                 KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
                     val rv = rowView ?: return@setOnKeyListener false
                     val rowsRv = rv.parent as? RecyclerView ?: return@setOnKeyListener false
@@ -156,16 +173,21 @@ class CellAdapter(private val host: RowHost, private val style: CardStyle, priva
 }
 
 /** A titled horizontal row. */
-class RowView(ctx: Context, host: RowHost, style: CardStyle, pool: RecyclerView.RecycledViewPool) : LinearLayout(ctx) {
+class RowView(ctx: Context, private val host: RowHost, style: CardStyle, pool: RecyclerView.RecycledViewPool) : LinearLayout(ctx) {
     val title: TextView = ctx.text(15.5f, host.palette.text, MEDIUM)
     val adapter = CellAdapter(host, style, captions = style == CardStyle.POSTER || style == CardStyle.SQUARE)
+    private var pendingFocusRunnable: Runnable? = null
     val list: RecyclerView = object : RecyclerView(ctx) {
         override fun focusSearch(focused: View, direction: Int): View? {
-            val pos = getChildAdapterPosition(focused)
-            val count = this@RowView.adapter.itemCount
-            if (pos >= 0 && count > 0) {
-                if (direction == View.FOCUS_LEFT && pos == 0) return focused
-                if (direction == View.FOCUS_RIGHT && pos >= count - 1) return focused
+            if (direction == View.FOCUS_LEFT || direction == View.FOCUS_RIGHT) {
+                val pos = getChildAdapterPosition(focused)
+                val count = this@RowView.adapter.itemCount
+                if (pos >= 0 && count > 0) {
+                    val target = pos + if (direction == View.FOCUS_RIGHT) 1 else -1
+                    if (target !in 0 until count) return focused
+                    return (layoutManager as LinearLayoutManager).findViewByPosition(target) ?: focused
+                }
+                return focused
             }
             return super.focusSearch(focused, direction)
         }
@@ -177,7 +199,17 @@ class RowView(ctx: Context, host: RowHost, style: CardStyle, pool: RecyclerView.
         clipChildren = false
         clipToPadding = false
         addView(title, llp(WRAP, WRAP) { marginStart = dp(48); bottomMargin = dp(4) })
-        list.layoutManager = LinearLayoutManager(ctx, LinearLayoutManager.HORIZONTAL, false).apply { initialPrefetchItemCount = 6 }
+        list.layoutManager = object : LinearLayoutManager(ctx, HORIZONTAL, false) {
+            init {
+                initialPrefetchItemCount = 6
+            }
+
+            override fun calculateExtraLayoutSpace(state: RecyclerView.State, extraLayoutSpace: IntArray) {
+                val extra = ctx.dp(360)
+                extraLayoutSpace[0] = extra
+                extraLayoutSpace[1] = extra
+            }
+        }
         list.setRecycledViewPool(pool)
         list.adapter = adapter
         list.clipToPadding = false
@@ -191,20 +223,87 @@ class RowView(ctx: Context, host: RowHost, style: CardStyle, pool: RecyclerView.
         addView(list, llp(MATCH, WRAP))
     }
 
+    private fun cancelPendingFocus() {
+        pendingFocusRunnable?.let {
+            list.removeCallbacks(it)
+            pendingFocusRunnable = null
+        }
+    }
+
+    fun stepHorizontal(pos: Int, delta: Int, fast: Boolean) {
+        cancelPendingFocus()
+        val count = adapter.itemCount
+        if (count <= 0) return
+        val target = pos + delta
+        if (target !in 0 until count) return
+        val lm = list.layoutManager as LinearLayoutManager
+        val targetView = lm.findViewByPosition(target)
+        if (targetView != null) {
+            val dx = if (delta > 0) {
+                val rightEdge = list.width - list.paddingRight - dp(28)
+                (targetView.right - rightEdge).coerceAtLeast(0)
+            } else {
+                val leftEdge = list.paddingLeft + dp(28)
+                (targetView.left - leftEdge).coerceAtMost(0)
+            }
+            if (dx != 0) {
+                if (fast || host.reduceMotion) {
+                    list.stopScroll()
+                    list.scrollBy(dx, 0)
+                } else {
+                    list.smoothScrollBy(dx, 0)
+                }
+            }
+            targetView.requestFocus()
+        } else {
+            list.stopScroll()
+            val offset = if (delta > 0) {
+                (list.width - list.paddingRight - dp(220)).coerceAtLeast(dp(48))
+            } else {
+                dp(48)
+            }
+            lm.scrollToPositionWithOffset(target, offset)
+            val r = Runnable {
+                pendingFocusRunnable = null
+                lm.findViewByPosition(target)?.requestFocus()
+            }
+            pendingFocusRunnable = r
+            list.post(r)
+        }
+    }
+
     fun focusFirst() {
+        cancelPendingFocus()
         if (adapter.itemCount <= 0) return
         val lm = list.layoutManager as LinearLayoutManager
+        val first = lm.findViewByPosition(0)
+        if (first != null && lm.findFirstCompletelyVisibleItemPosition() == 0) {
+            first.requestFocus()
+            return
+        }
+        list.stopScroll()
         lm.scrollToPositionWithOffset(0, 0)
-        list.post { lm.findViewByPosition(0)?.requestFocus() }
+        val r = Runnable {
+            pendingFocusRunnable = null
+            lm.findViewByPosition(0)?.requestFocus()
+        }
+        pendingFocusRunnable = r
+        list.post(r)
     }
 
     fun focusRemembered(memory: FocusMemory) {
+        cancelPendingFocus()
         val i = memory.positionIn(adapter.row.id, adapter.itemCount)
         val lm = list.layoutManager as LinearLayoutManager
         val v = lm.findViewByPosition(i)
         if (v != null) v.requestFocus() else {
             lm.scrollToPositionWithOffset(i, dp(48))
-            list.post { lm.findViewByPosition(i)?.requestFocus() }
+            val r = Runnable {
+                pendingFocusRunnable = null
+                lm.findViewByPosition(i)?.requestFocus()
+            }
+            pendingFocusRunnable = r
+            list.post(r)
         }
     }
 }
@@ -225,9 +324,20 @@ class RowsAdapter(private val host: RowHost) : RecyclerView.Adapter<RowsAdapter.
     init { setHasStableIds(true) }
 
     fun submit(list: List<RowData>) {
-        val oldIds = rows.map { it.id to it.style }
+        val old = rows
+        if (old == list) return
         rows = list
-        if (oldIds == list.map { it.id to it.style }) notifyItemRangeChanged(0, list.size) else notifyDataSetChanged()
+        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize() = old.size
+            override fun getNewListSize() = list.size
+            override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean =
+                old[oldItemPosition].id == list[newItemPosition].id &&
+                    old[oldItemPosition].style == list[newItemPosition].style
+
+            override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean =
+                old[oldItemPosition] == list[newItemPosition]
+        })
+        diff.dispatchUpdatesTo(this)
     }
 
     override fun getItemId(position: Int): Long = rows[position].id.hashCode().toLong()

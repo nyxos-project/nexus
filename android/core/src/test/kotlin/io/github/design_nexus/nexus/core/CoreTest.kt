@@ -52,6 +52,23 @@ class ConfigCodecTest {
         assertEquals(listOf("a", "c", "b"), f.favorites)
         assertEquals(listOf("a", "b"), LauncherConfig(favorites = listOf("a", "b", "c")).setHidden("c", true).favorites)
     }
+
+    @Test fun tvGenreRowRoundTripAndReset() {
+        val tvGenre = RowConfig(
+            id = "genre-2-Drama",
+            type = RowType.GENRE,
+            title = "Drama · TV Shows",
+            libraryId = "2",
+            genre = "Drama",
+        )
+        val c = LauncherConfig(rows = LauncherConfig.defaultRows() + tvGenre)
+        val decoded = ConfigCodec.decode(ConfigCodec.encode(c))
+        assertEquals(c, decoded)
+        assertEquals("2", decoded.rows.last().libraryId)
+        assertEquals("Drama", decoded.rows.last().genre)
+        val reset = decoded.copy(rows = LauncherConfig.defaultRows())
+        assertEquals(LauncherConfig.defaultRows(), reset.rows)
+    }
 }
 
 class BackoffTest {

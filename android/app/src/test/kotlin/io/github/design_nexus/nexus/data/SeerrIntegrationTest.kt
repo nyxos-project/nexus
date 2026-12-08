@@ -35,7 +35,7 @@ private class FakeProvider(
     override val status: StateFlow<ProviderStatus> = MutableStateFlow(ProviderStatus.Online(id, "http://localhost"))
     override suspend fun libraries(): List<Library> = emptyList()
     override suspend fun row(query: RowQuery): List<MediaItem> = emptyList()
-    override suspend fun browse(libraryId: String, sort: SortOrder, genre: String?, offset: Int, limit: Int): Page = Page(emptyList(), 0, 0)
+    override suspend fun browse(libraryId: String, sort: SortOrder, genre: String?, offset: Int, limit: Int, unwatchedOnly: Boolean): Page = Page(emptyList(), 0, 0)
     override suspend fun genres(libraryId: String): List<String> = emptyList()
     override suspend fun details(item: MediaItem): MediaDetails = MediaDetails(item)
     override suspend fun children(item: MediaItem): List<MediaItem> = emptyList()

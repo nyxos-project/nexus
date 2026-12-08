@@ -25,6 +25,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import coil3.request.Disposable
 import coil3.request.ImageRequest
+import coil3.request.crossfade
 import coil3.request.target
 import io.github.design_nexus.nexus.NexusApp
 import io.github.design_nexus.nexus.R
@@ -61,6 +62,8 @@ abstract class Page(val a: HomeActivity) {
     abstract fun focusDefault()
     open fun onShow() {}
     open fun onHide() {}
+    /** Called only when switching away to a different root tab (not when pushing Details). */
+    open fun onTabLeave() {}
     /** Handle Back inside the page (close a mode, move to the top); false to leave the page. */
     open fun onBack(): Boolean = false
     open fun onConfigChanged(c: LauncherConfig) {}
@@ -108,12 +111,14 @@ class HomeActivity : Activity(), QuickSettingsHost {
     private var visible = false
     private var statusJob: Job? = null
     private var firstFrameLogged = false
+    private var pendingTabSwitch: Runnable? = null
 
     private val tick = object : Runnable {
         override fun run() {
             updateClock()
             checkIdle()
-            handler.postDelayed(this, 30_000)
+            val delay = 60_000L - (System.currentTimeMillis() % 60_000L)
+            handler.postDelayed(this, delay.coerceAtLeast(1_000L))
         }
     }
 
@@ -177,7 +182,7 @@ class HomeActivity : Activity(), QuickSettingsHost {
         val bar = hlinear(this).apply { setPadding(dp(48), 0, dp(48), 0) }
         val mark = TextView(this).apply {
             text = "N"; textSize = 13f; typeface = BOLD; gravity = Gravity.CENTER; setTextColor(p.onAccent)
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(p.accent, mix(p.accent, 0xFF89B4FA.toInt(), 0.6f))).apply { cornerRadius = dp(6).toFloat() }
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(p.accent, mix(p.accent, p.text, 0.28f))).apply { cornerRadius = dp(6).toFloat() }
         }
         bar.addView(mark, llp(dp(20), dp(20)) { marginEnd = dp(7) })
         bar.addView(text(15f, p.text, BOLD, s = "Nexus"))
@@ -194,7 +199,15 @@ class HomeActivity : Activity(), QuickSettingsHost {
                 setOnClickListener { showRoot(id, focus = true) }
                 setOnFocusChangeListener { _, f ->
                     paintTab(this, id, f)
-                    if (f) handler.postDelayed({ if (hasFocus() && currentRootTab() != id) showRoot(id, focus = false) }, 300)
+                    pendingTabSwitch?.let { handler.removeCallbacks(it); pendingTabSwitch = null }
+                    if (f && currentRootTab() != id) {
+                        val r = Runnable {
+                            pendingTabSwitch = null
+                            if (hasFocus() && currentRootTab() != id) showRoot(id, focus = false)
+                        }
+                        pendingTabSwitch = r
+                        handler.postDelayed(r, 300)
+                    }
                 }
             }
             tabs[id] = t
@@ -207,7 +220,7 @@ class HomeActivity : Activity(), QuickSettingsHost {
         gearBtn = iconButton(R.drawable.ic_gear, "Quick settings") { openQuickSettings() }
         bar.addView(searchBtn, llp(dp(30), dp(30)) { marginEnd = dp(8) })
         bar.addView(gearBtn, llp(dp(30), dp(30)) { marginEnd = dp(10) })
-        avatarLetter = text(12f, 0xFF1E1E2E.toInt(), BOLD, s = "N").apply { gravity = Gravity.CENTER }
+        avatarLetter = text(12f, p.onAccent, BOLD, s = "N").apply { gravity = Gravity.CENTER }
         avatarImage = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             visibility = View.GONE
@@ -220,12 +233,12 @@ class HomeActivity : Activity(), QuickSettingsHost {
         avatar = FrameLayout(this).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xFFFAB387.toInt(), 0xFFF5C2E7.toInt()),
+                intArrayOf(p.accent, mix(p.accent, p.s2, 0.45f)),
             ).apply { shape = GradientDrawable.OVAL }
             isFocusable = true
             isClickable = true
-            contentDescription = "Profile and Plex settings"
-            setOnClickListener { push(SettingsPage(this@HomeActivity, SettingsPage.Section.PLEX)) }
+            contentDescription = "Profile and Sources"
+            setOnClickListener { push(SettingsPage(this@HomeActivity, SettingsPage.Section.SOURCES)) }
             setOnFocusChangeListener { v, f ->
                 v.foreground = if (f) rounded(0, dp(14).toFloat(), dp(2), palette.text) else null
             }
@@ -319,6 +332,7 @@ class HomeActivity : Activity(), QuickSettingsHost {
     // ---------- Pages ----------
 
     fun showRoot(tab: String, focus: Boolean) {
+        pendingTabSwitch?.let { handler.removeCallbacks(it); pendingTabSwitch = null }
         val targetTab = if (tab == "discover" && !app.seerr.isConfigured) "home" else tab
         val page = roots.getOrPut(targetTab) {
             when (targetTab) {
@@ -330,7 +344,9 @@ class HomeActivity : Activity(), QuickSettingsHost {
                 else -> HomePage(this)
             }
         }
+        val prevRoot = stack.firstOrNull()
         stack.forEach { it.onHide() }
+        if (prevRoot != null && prevRoot !== page) prevRoot.onTabLeave()
         stack.clear()
         stack.add(page)
         mount(page, focus)
@@ -359,6 +375,10 @@ class HomeActivity : Activity(), QuickSettingsHost {
     }
 
     fun focusNav() {
+        if (currentRootTab() == "search" && ::searchBtn.isInitialized) {
+            searchBtn.requestFocus()
+            return
+        }
         (tabs[currentRootTab()] ?: tabs["home"])?.requestFocus()
     }
 
@@ -376,7 +396,10 @@ class HomeActivity : Activity(), QuickSettingsHost {
         val key = artProvider.imageCacheKey(path, 1280, 720)
         backdropReq = app.images.enqueue(
             ImageRequest.Builder(this).data(url).size(1280, 720).target(backdrop)
-                .apply { if (key != null) { diskCacheKey(key); memoryCacheKey(key) } }.build()
+                .apply {
+                    if (!config.reduceMotion) crossfade(220)
+                    if (key != null) { diskCacheKey(key); memoryCacheKey(key) }
+                }.build()
         )
     }
 
@@ -470,8 +493,13 @@ class HomeActivity : Activity(), QuickSettingsHost {
         showMenu(title, subtitle, items, 0, 0)
 
     override fun showMenu(title: String?, subtitle: String?, items: List<MenuPanel.Item>, anchorStart: Int, anchorTop: Int) {
+        if (!::root.isInitialized) return
         val panel = MenuPanel(this, palette, title, subtitle, items) { closeOverlay() }
-        val wrap = FrameLayout(this).apply { setBackgroundColor(alpha(palette.base, 0.62f)); isClickable = true }
+        val wrap = FrameLayout(this).apply {
+            setBackgroundColor(alpha(palette.base, 0.62f))
+            isClickable = true
+            setOnClickListener { closeOverlay() }
+        }
         val lpx = flp(dp(280), WRAP).apply {
             if (anchorStart == 0 && anchorTop == 0) gravity = Gravity.CENTER else { leftMargin = anchorStart; topMargin = anchorTop }
         }
@@ -501,6 +529,7 @@ class HomeActivity : Activity(), QuickSettingsHost {
     }
 
     override fun openQuickSettings() {
+        if (!::root.isInitialized) return
         if (overlay is QuickSettings) {
             closeOverlay()
             return
@@ -510,6 +539,7 @@ class HomeActivity : Activity(), QuickSettingsHost {
 
     /** HDMI input picker (remote Input key and Quick Settings tile). */
     override fun openInputs() {
+        if (!::root.isInitialized) return
         val tv = TvSystem(this)
         val list = tv.inputs().filter { it.passthrough }
         if (list.isEmpty()) {
@@ -529,7 +559,7 @@ class HomeActivity : Activity(), QuickSettingsHost {
     }
 
     fun startAmbient(source: AmbientSource) {
-        if (ambient != null) return
+        if (!::root.isInitialized || ambient != null) return
         val v = AmbientView(this, palette, source, config.ambient.showClock, config.clock24h)
         ambient = v
         root.addView(v, flp(MATCH, MATCH))
@@ -547,8 +577,9 @@ class HomeActivity : Activity(), QuickSettingsHost {
     }
 
     override fun openNexusSettings() {
+        if (!::root.isInitialized) return
         closeOverlay()
-        push(SettingsPage(this, SettingsPage.Section.HOME))
+        push(SettingsPage(this, SettingsPage.Section.HOME_APPS))
     }
 
     override fun toast(msg: String) = android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
@@ -570,6 +601,7 @@ class HomeActivity : Activity(), QuickSettingsHost {
     // ---------- Keys ----------
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (!::root.isInitialized) return super.dispatchKeyEvent(event)
         lastKeyAt = SystemClock.uptimeMillis()
         if (ambient != null) {
             if (event.action == KeyEvent.ACTION_UP) stopAmbient()
@@ -593,11 +625,23 @@ class HomeActivity : Activity(), QuickSettingsHost {
             }
         }
         if (event.action == KeyEvent.ACTION_DOWN) {
+            if (overlay == null && stack.size <= 1) {
+                if (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT && tabs["home"]?.hasFocus() == true) {
+                    return true
+                }
+                if (event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && avatar.hasFocus()) {
+                    return true
+                }
+            }
             if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && overlay == null && stack.size <= 1) {
                 val focusedTab = tabs.entries.firstOrNull { it.value.hasFocus() }?.key
                 if (focusedTab != null) {
                     if (currentRootTab() != focusedTab) showRoot(focusedTab, focus = true)
                     else stack.lastOrNull()?.focusDefault()
+                    return true
+                }
+                if (searchBtn.hasFocus() || gearBtn.hasFocus() || avatar.hasFocus()) {
+                    stack.lastOrNull()?.focusDefault()
                     return true
                 }
             }
@@ -625,6 +669,7 @@ class HomeActivity : Activity(), QuickSettingsHost {
 
     @Deprecated("Activity.onBackPressed is fine for a launcher on API 26+")
     override fun onBackPressed() {
+        if (!::root.isInitialized) return
         if (overlay != null) { closeOverlay(); return }
         val top = stack.lastOrNull() ?: return
         if (top.onBack()) return
@@ -802,8 +847,13 @@ class HomeActivity : Activity(), QuickSettingsHost {
     private fun onConfig(c: LauncherConfig) {
         val old = config
         config = c
+        if (c.ambient.enabled != old.ambient.enabled) {
+            TvSystem(this).syncScreensaver(c.ambient.enabled)
+        }
+        syncSeerrTab()
         if (c.theme != old.theme || c.accent != old.accent) {
-            val reopenAppearance = stack.any { it is SettingsPage }
+            val openSettingsSection = (stack.lastOrNull() as? SettingsPage)?.currentSection()
+            closeOverlay()
             backdropReq?.dispose()
             backdropReq = null
             backdropPath = null
@@ -816,8 +866,8 @@ class HomeActivity : Activity(), QuickSettingsHost {
             roots.clear()
             val tab = currentRootTab() ?: "home"
             build()
-            showRoot(tab, focus = !reopenAppearance)
-            if (reopenAppearance) push(SettingsPage(this, SettingsPage.Section.APPEARANCE))
+            showRoot(tab, focus = openSettingsSection == null)
+            if (openSettingsSection != null) push(SettingsPage(this, openSettingsSection))
             refreshTabs()
             return
         }

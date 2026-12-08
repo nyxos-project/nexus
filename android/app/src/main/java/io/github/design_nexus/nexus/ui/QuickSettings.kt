@@ -1,7 +1,12 @@
 package io.github.design_nexus.nexus.ui
 
+import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.res.ColorStateList
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Handler
+import android.os.Looper
 import android.text.format.DateFormat
 import android.view.Gravity
 import android.view.KeyEvent
@@ -11,6 +16,7 @@ import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.TextView
 import io.github.design_nexus.nexus.R
 import io.github.design_nexus.nexus.device.SleepTimer
 import io.github.design_nexus.nexus.device.TvSystem
@@ -26,11 +32,22 @@ class QuickSettings(
     private val tiles = ArrayList<View>()
     private var first: View? = null
     private lateinit var panel: LinearLayout
+    private lateinit var clockView: TextView
+    private lateinit var dateView: TextView
+    private val clockHandler = Handler(Looper.getMainLooper())
+    private val clockTick = object : Runnable {
+        override fun run() {
+            updateClock()
+            val delay = 60_000L - (System.currentTimeMillis() % 60_000L)
+            clockHandler.postDelayed(this, delay.coerceAtLeast(1_000L))
+        }
+    }
 
     init {
         setBackgroundColor(alpha(p.base, 0.62f))
         isClickable = true
         isFocusable = false
+        setOnClickListener { host.closeOverlay() }
         descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         panel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -40,8 +57,11 @@ class QuickSettings(
             isClickable = true
             descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         }
-        panel.addView(context.text(32f, p.text, LIGHT, s = DateFormat.format(if (host.clock24h) "H:mm" else "h:mm", Date())))
-        panel.addView(context.text(12.5f, p.sub0, s = DateFormat.format("EEEE, MMMM d", Date())), llp(WRAP, WRAP) { bottomMargin = dp(18) })
+        clockView = context.text(32f, p.text, LIGHT)
+        dateView = context.text(12.5f, p.sub0)
+        updateClock()
+        panel.addView(clockView)
+        panel.addView(dateView, llp(WRAP, WRAP) { bottomMargin = dp(18) })
         val grid = GridLayout(context).apply { columnCount = 2 }
         fun tile(icon: Int, title: String, sub: String, on: Boolean = false, action: () -> Unit) {
             val t = LinearLayout(context).apply {
@@ -74,8 +94,10 @@ class QuickSettings(
             tiles += t
             if (first == null) first = t
         }
-        tile(R.drawable.ic_wifi, "Network", "Wi-Fi and Ethernet", on = true) { host.closeOverlay(); tv.open(TvSystem.Screen.WIFI) }
-        tile(R.drawable.ic_bt, "Bluetooth", "Remotes, speakers", on = true) { host.closeOverlay(); tv.open(TvSystem.Screen.BLUETOOTH) }
+        val (netSub, netOn) = networkStatus()
+        val (btSub, btOn) = bluetoothStatus()
+        tile(R.drawable.ic_wifi, "Network", netSub, on = netOn) { host.closeOverlay(); tv.open(TvSystem.Screen.WIFI) }
+        tile(R.drawable.ic_bt, "Bluetooth", btSub, on = btOn) { host.closeOverlay(); tv.open(TvSystem.Screen.BLUETOOTH) }
         tile(R.drawable.ic_input, "Inputs", "HDMI") { host.openInputs() }
         tile(R.drawable.ic_moon, "Sleep timer", SleepTimer.subtitle(), on = SleepTimer.isActive()) { showSleepTimer() }
         tile(R.drawable.ic_sound, "Sound", "Output and audio") { host.closeOverlay(); tv.open(TvSystem.Screen.SOUND) }
@@ -124,7 +146,7 @@ class QuickSettings(
         for (m in SleepTimer.CHOICES_MIN) {
             val label = SleepTimer.formatDuration(m)
             items += MenuPanel.Item(label) {
-                SleepTimer.schedule(m) { host.startSleepAmbient() }
+                SleepTimer.scheduleForApp(context, m)
                 host.toast("Sleep timer · $label")
             }
         }
@@ -155,6 +177,39 @@ class QuickSettings(
         }
         return false
     }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        clockHandler.removeCallbacks(clockTick)
+        clockHandler.post(clockTick)
+    }
+
+    override fun onDetachedFromWindow() {
+        clockHandler.removeCallbacks(clockTick)
+        super.onDetachedFromWindow()
+    }
+
+    private fun updateClock() {
+        val now = Date()
+        clockView.text = DateFormat.format(if (host.clock24h) "H:mm" else "h:mm", now)
+        dateView.text = DateFormat.format("EEEE, MMMM d", now)
+    }
+
+    private fun networkStatus(): Pair<String, Boolean> = runCatching {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return "Wi-Fi and Ethernet" to false
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return "Offline" to false
+        when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet" to true
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi connected" to true
+            else -> "Connected" to true
+        }
+    }.getOrDefault("Wi-Fi and Ethernet" to false)
+
+    private fun bluetoothStatus(): Pair<String, Boolean> = runCatching {
+        val bm = context.getSystemService(BluetoothManager::class.java) ?: return "Remotes, speakers" to false
+        val on = bm.adapter?.isEnabled == true
+        (if (on) "On · Remotes, speakers" else "Off") to on
+    }.getOrDefault("Remotes, speakers" to false)
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {

@@ -45,6 +45,12 @@ class NexusApp : Application() {
     lateinit var playbackPrefs: PlaybackPrefs private set
     lateinit var playback: PlaybackRouter private set
     lateinit var http: OkHttpClient private set
+    @Volatile var mediaDirtyVersion: Long = 0L
+        private set
+
+    fun markMediaDirty() {
+        mediaDirtyVersion++
+    }
 
     override fun onCreate() {
         super.onCreate()

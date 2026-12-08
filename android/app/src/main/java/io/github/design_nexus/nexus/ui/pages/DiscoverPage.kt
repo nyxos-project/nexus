@@ -1,5 +1,7 @@
 package io.github.design_nexus.nexus.ui.pages
 
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -7,6 +9,7 @@ import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -31,15 +34,18 @@ import io.github.design_nexus.nexus.ui.MATCH
 import io.github.design_nexus.nexus.ui.MenuPanel
 import io.github.design_nexus.nexus.ui.Page
 import io.github.design_nexus.nexus.ui.Palette
+import io.github.design_nexus.nexus.ui.PillButton
 import io.github.design_nexus.nexus.ui.RowData
 import io.github.design_nexus.nexus.ui.RowHost
 import io.github.design_nexus.nexus.ui.RowView
 import io.github.design_nexus.nexus.ui.RowsAdapter
 import io.github.design_nexus.nexus.ui.WRAP
+import io.github.design_nexus.nexus.ui.alpha
 import io.github.design_nexus.nexus.ui.dp
 import io.github.design_nexus.nexus.ui.flp
 import io.github.design_nexus.nexus.ui.hlinear
 import io.github.design_nexus.nexus.ui.llp
+import io.github.design_nexus.nexus.ui.rounded
 import io.github.design_nexus.nexus.ui.text
 import io.github.design_nexus.nexus.ui.vlinear
 import kotlinx.coroutines.CoroutineScope
@@ -75,22 +81,45 @@ class DiscoverPage(a: HomeActivity) : Page(a), RowHost {
                             return true
                         }
                         if (list.hasFocus()) {
-                            val first = (list.layoutManager as LinearLayoutManager).findFirstCompletelyVisibleItemPosition()
-                            if (first <= 0 && (list.getChildAt(0)?.top ?: 0) >= 0) {
+                            val focusedRow = list.focusedChild
+                            val pos = if (focusedRow != null) list.getChildAdapterPosition(focusedRow) else -1
+                            if (pos == 0) {
                                 focusSelectedChip()
                                 return true
                             }
                         }
                     }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        if (chips.hasFocus()) {
+                            val idx = (0 until chips.childCount).indexOfFirst { chips.getChildAt(it).hasFocus() }
+                            if (idx > 0) chips.getChildAt(idx - 1)?.requestFocus()
+                            return true
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (chips.hasFocus()) {
+                            val idx = (0 until chips.childCount).indexOfFirst { chips.getChildAt(it).hasFocus() }
+                            if (idx >= 0 && idx < chips.childCount - 1) chips.getChildAt(idx + 1)?.requestFocus()
+                            return true
+                        }
+                    }
                     KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        if (chips.hasFocus() && adapter.itemCount > 0) {
-                            val v = (list.layoutManager as LinearLayoutManager).findViewByPosition(0) as? RowView
-                            if (v != null) {
-                                v.focusRemembered(focus)
+                        if (chips.hasFocus()) {
+                            if (adapter.itemCount > 0) {
+                                val lm = list.layoutManager as LinearLayoutManager
+                                lm.scrollToPositionWithOffset(0, 0)
+                                val v = lm.findViewByPosition(0) as? RowView
+                                if (v != null) {
+                                    v.focusRemembered(focus)
+                                } else {
+                                    list.post { (lm.findViewByPosition(0) as? RowView)?.focusRemembered(focus) }
+                                }
                                 return true
                             }
-                            list.requestFocus()
-                            return true
+                            if (retryBtn.visibility == View.VISIBLE) {
+                                retryBtn.requestFocus()
+                                return true
+                            }
                         }
                     }
                 }
@@ -105,10 +134,23 @@ class DiscoverPage(a: HomeActivity) : Page(a), RowHost {
     private val subtitle = a.text(13f, palette.sub0)
     private val chips = hlinear(a).apply { clipChildren = false; clipToPadding = false }
     private val chipViews = LinkedHashMap<Mode, Chip>()
-    private val empty = a.text(14f, palette.sub0, lines = 3).apply {
-        gravity = Gravity.CENTER
+    private val emptyBox = vlinear(a).apply {
+        gravity = Gravity.CENTER_HORIZONTAL
         visibility = View.GONE
     }
+    private val empty = a.text(14f, palette.sub0, lines = 3).apply {
+        gravity = Gravity.CENTER
+    }
+    private val retryBtn = PillButton(a, palette, "Retry", primary = true, reduceMotion = reduceMotion).apply {
+        visibility = View.GONE
+    }
+    private val spinner = ProgressBar(a).apply { isIndeterminate = true; visibility = View.GONE }
+    private val infoStrip = vlinear(a).apply { visibility = View.GONE }
+    private val infoTitle = a.text(20f, palette.text, BOLD)
+    private val infoMeta = a.text(11.5f, palette.sub1)
+    private val infoSummary = a.text(12f, palette.sub0, lines = 1)
+    private val handler = Handler(Looper.getMainLooper())
+    private var focusedBackdrop: String? = null
     private val list = RecyclerView(a)
     private val adapter = RowsAdapter(this)
 
@@ -134,6 +176,10 @@ class DiscoverPage(a: HomeActivity) : Page(a), RowHost {
         }
         buildChips()
         header.addView(chipScroll, llp(MATCH, WRAP))
+        infoStrip.addView(infoTitle)
+        infoStrip.addView(infoMeta, llp(WRAP, WRAP) { topMargin = a.dp(2) })
+        infoStrip.addView(infoSummary, llp(a.dp(620), WRAP) { topMargin = a.dp(4) })
+        header.addView(infoStrip, llp(MATCH, WRAP) { setMargins(a.dp(48), a.dp(10), a.dp(48), 0) })
         root.addView(header, flp(MATCH, WRAP).apply { topMargin = a.dp(68) })
 
         list.layoutManager = object : LinearLayoutManager(a) {
@@ -157,8 +203,17 @@ class DiscoverPage(a: HomeActivity) : Page(a), RowHost {
         list.outlineProvider = ViewOutlineProvider.BOUNDS
         list.clipToOutline = true
         list.setPadding(0, a.dp(6), 0, a.dp(16))
-        root.addView(list, flp(MATCH, MATCH).apply { topMargin = a.dp(138) })
-        root.addView(empty, flp(a.dp(520), WRAP, Gravity.CENTER))
+        root.addView(list, flp(MATCH, MATCH).apply { topMargin = a.dp(200) })
+        emptyBox.addView(empty, llp(a.dp(520), WRAP) { bottomMargin = a.dp(14) })
+        retryBtn.setOnClickListener { load() }
+        retryBtn.setOnKeyListener { _, code, e ->
+            if (e.action == KeyEvent.ACTION_DOWN && code == KeyEvent.KEYCODE_DPAD_UP) {
+                focusSelectedChip(); true
+            } else false
+        }
+        emptyBox.addView(retryBtn, llp(WRAP, a.dp(38)))
+        root.addView(emptyBox, flp(WRAP, WRAP, Gravity.CENTER))
+        root.addView(spinner, flp(a.dp(40), a.dp(40), Gravity.CENTER))
     }
 
     override fun focusDefault() {
@@ -166,11 +221,15 @@ class DiscoverPage(a: HomeActivity) : Page(a), RowHost {
     }
 
     override fun onShow() {
-        a.paintScrim(full = true)
-        a.setBackdrop(null)
+        a.paintScrim(full = focusedBackdrop == null)
+        a.setBackdrop(focusedBackdrop)
         if (!loadedOnce || mode == Mode.MY_REQUESTS) {
             load()
         }
+    }
+
+    override fun onHide() {
+        handler.removeCallbacksAndMessages(null)
     }
 
     override fun onBack(): Boolean {
@@ -260,7 +319,9 @@ class DiscoverPage(a: HomeActivity) : Page(a), RowHost {
 
     private fun load() {
         loadJob?.cancel()
-        empty.visibility = View.GONE
+        emptyBox.visibility = View.GONE
+        retryBtn.visibility = View.GONE
+        if (adapter.itemCount == 0) spinner.visibility = View.VISIBLE
         subtitle.text = when (mode) {
             Mode.ALL -> "Trending, popular & upcoming"
             Mode.MOVIES -> "Popular & upcoming movies"
@@ -277,40 +338,56 @@ class DiscoverPage(a: HomeActivity) : Page(a), RowHost {
                     Mode.GENRE -> loadGenre(selectedGenre)
                     Mode.MY_REQUESTS -> loadMyRequests()
                 }
+                spinner.visibility = View.GONE
                 loadedOnce = true
                 adapter.submit(rows)
+                val firstItem = (rows.firstOrNull()?.cells?.firstOrNull() as? Cell.Media)?.item
+                if (firstItem != null) updateInfoStrip(firstItem) else infoStrip.visibility = View.GONE
                 if (rows.isEmpty()) {
                     empty.text = if (mode == Mode.MY_REQUESTS) {
                         "You haven't requested any titles yet."
                     } else {
                         "No titles available right now."
                     }
-                    empty.visibility = View.VISIBLE
+                    emptyBox.visibility = View.VISIBLE
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: SeerrAuthExpiredException) {
+                spinner.visibility = View.GONE
                 adapter.submit(emptyList())
-                empty.text = "Seerr session expired. Open Settings › Seerr to sign in again."
-                empty.visibility = View.VISIBLE
+                infoStrip.visibility = View.GONE
+                empty.text = "Seerr session expired. Open Settings › Sources to sign in again."
+                retryBtn.visibility = View.VISIBLE
+                emptyBox.visibility = View.VISIBLE
             } catch (e: Exception) {
+                spinner.visibility = View.GONE
                 adapter.submit(emptyList())
+                infoStrip.visibility = View.GONE
                 empty.text = "Could not reach Seerr: ${e.message ?: "Network error"}"
-                empty.visibility = View.VISIBLE
+                retryBtn.visibility = View.VISIBLE
+                emptyBox.visibility = View.VISIBLE
             }
         }
     }
 
     private suspend fun loadAll(): List<RowData> = kotlinx.coroutines.coroutineScope {
-        val t = async { runCatching { a.app.seerr.trending() }.getOrElse { emptyList() } }
-        val pm = async { runCatching { a.app.seerr.popularMovies() }.getOrElse { emptyList() } }
-        val pt = async { runCatching { a.app.seerr.popularTv() }.getOrElse { emptyList() } }
-        val um = async { runCatching { a.app.seerr.upcomingMovies() }.getOrElse { emptyList() } }
-        val ut = async { runCatching { a.app.seerr.upcomingTv() }.getOrElse { emptyList() } }
+        val t = async { runCatching { a.app.seerr.trending() } }
+        val pm = async { runCatching { a.app.seerr.popularMovies() } }
+        val pt = async { runCatching { a.app.seerr.popularTv() } }
+        val um = async { runCatching { a.app.seerr.upcomingMovies() } }
+        val ut = async { runCatching { a.app.seerr.upcomingTv() } }
+        val results = listOf(t.await(), pm.await(), pt.await(), um.await(), ut.await())
+        results.firstNotNullOfOrNull { it.exceptionOrNull() as? SeerrAuthExpiredException }?.let { throw it }
+        if (results.all { it.isFailure }) {
+            throw (results.first().exceptionOrNull() ?: IllegalStateException("Seerr unavailable"))
+        }
         buildList {
-            t.await().takeIf { it.isNotEmpty() }?.let { add(row("trending", "Trending", it)) }
-            pm.await().takeIf { it.isNotEmpty() }?.let { add(row("pop-movies", "Popular Movies", it)) }
-            pt.await().takeIf { it.isNotEmpty() }?.let { add(row("pop-tv", "Popular TV Shows", it)) }
-            um.await().takeIf { it.isNotEmpty() }?.let { add(row("up-movies", "Upcoming Movies", it)) }
-            ut.await().takeIf { it.isNotEmpty() }?.let { add(row("up-tv", "Upcoming TV Shows", it)) }
+            results[0].getOrNull()?.takeIf { it.isNotEmpty() }?.let { add(row("trending", "Trending", it)) }
+            results[1].getOrNull()?.takeIf { it.isNotEmpty() }?.let { add(row("pop-movies", "Popular Movies", it)) }
+            results[2].getOrNull()?.takeIf { it.isNotEmpty() }?.let { add(row("pop-tv", "Popular TV Shows", it)) }
+            results[3].getOrNull()?.takeIf { it.isNotEmpty() }?.let { add(row("up-movies", "Upcoming Movies", it)) }
+            results[4].getOrNull()?.takeIf { it.isNotEmpty() }?.let { add(row("up-tv", "Upcoming TV Shows", it)) }
         }
     }
 
@@ -398,13 +475,65 @@ class DiscoverPage(a: HomeActivity) : Page(a), RowHost {
     private fun row(id: String, title: String, items: List<MediaItem>): RowData =
         RowData(id, title, CardStyle.POSTER, items.map { Cell.Media(it) })
 
-    override fun onCellFocused(row: RowData, index: Int, cell: Cell) {}
+    private fun updateInfoStrip(item: MediaItem) {
+        infoStrip.visibility = View.VISIBLE
+        infoTitle.text = item.title
+        val status = badgeFor(item)?.first
+        val rating = item.ratings.firstOrNull()?.let { r ->
+            if (r.source == "tmdb") "TMDB ${"%.1f".format(r.value)}" else null
+        }
+        infoMeta.text = listOfNotNull(
+            item.year?.toString(),
+            if (item.kind == MediaKind.SHOW) "TV Show" else "Movie",
+            item.genres.take(2).joinToString(", ").ifEmpty { null },
+            rating,
+            status,
+        ).joinToString("  ·  ")
+        infoSummary.text = item.summary.ifBlank { "Open for details and availability." }
+    }
+
+    override fun onCellFocused(row: RowData, index: Int, cell: Cell) {
+        val item = (cell as? Cell.Media)?.item ?: return
+        updateInfoStrip(item)
+        handler.removeCallbacksAndMessages(null)
+        handler.postDelayed({
+            focusedBackdrop = item.backdrop
+            a.paintScrim(full = item.backdrop == null)
+            a.setBackdrop(item.backdrop)
+        }, 250)
+    }
 
     override fun onCellClicked(row: RowData, cell: Cell) {
         if (cell is Cell.Media) a.openDetails(cell.item)
     }
 
     override fun onCellMenu(row: RowData, cell: Cell, view: View) {
-        if (cell is Cell.Media) a.openDetails(cell.item)
+        val item = (cell as? Cell.Media)?.item ?: return
+        val cachedInfo = a.app.seerr.cachedMediaInfo(item)
+        val status = cachedInfo?.status
+        val menuItems = ArrayList<MenuPanel.Item>()
+        menuItems += MenuPanel.Item(
+            if (status == SeerrMediaStatus.AVAILABLE) "Open in Plex / Details" else "Details",
+        ) { a.openDetails(item) }
+        val tmdbId = item.tmdbId ?: item.id.substringAfter(':', item.id).toIntOrNull()
+        if (item.kind == MediaKind.MOVIE && tmdbId != null &&
+            status != SeerrMediaStatus.AVAILABLE &&
+            status != SeerrMediaStatus.PENDING &&
+            status != SeerrMediaStatus.PROCESSING
+        ) {
+            menuItems += MenuPanel.Item("Quick Request") {
+                a.scope.launch {
+                    runCatching { a.app.seerr.requestMovie(tmdbId) }
+                        .onSuccess {
+                            a.toast("Requested ${item.title}")
+                            load()
+                        }
+                        .onFailure { a.toast(it.message ?: "Request failed") }
+                }
+            }
+        } else if (item.kind == MediaKind.SHOW && status != SeerrMediaStatus.AVAILABLE) {
+            menuItems += MenuPanel.Item("Request Seasons…") { a.openDetails(item) }
+        }
+        a.showMenu(item.title, item.year?.toString(), menuItems)
     }
 }

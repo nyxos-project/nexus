@@ -65,11 +65,12 @@ class AmbientView(ctx: Context, private val p: Palette, private val source: Ambi
         override fun run() {
             clock.text = DateFormat.format(if (h24) "H:mm" else "h:mm", Date())
             date.text = DateFormat.format("EEEE, MMMM d", Date())
-            if (source == AmbientSource.BLACK) {
+            if (source == AmbientSource.BLACK || items.isEmpty()) {
                 (clockBox.layoutParams as LayoutParams).apply { leftMargin = dp(48 + Random.nextInt(0, 120)); bottomMargin = dp(44 + Random.nextInt(0, 80)) }
                 clockBox.requestLayout()
             }
-            handler.postDelayed(this, 60_000)
+            val delay = 60_000L - (System.currentTimeMillis() % 60_000L)
+            handler.postDelayed(this, delay.coerceAtLeast(1_000L))
         }
     }
 
@@ -87,13 +88,11 @@ class AmbientView(ctx: Context, private val p: Palette, private val source: Ambi
         handler.post(tick)
         if (source == AmbientSource.ARTWORK) {
             Thread {
-                val list = listOf("RECENT_MOVIES", "RECENT_SHOWS", "CONTINUE_WATCHING", "COLLECTIONS").flatMap { t ->
-                    runCatching { cache.readableDatabase.rawQuery("SELECT key FROM rows WHERE key LIKE ?", arrayOf("%:$t:%")).use { c -> generateSequence { if (c.moveToNext()) c.getString(0) else null }.toList() } }.getOrDefault(emptyList())
-                }.flatMap { cache.get(it).orEmpty() }.filter { it.backdrop != null }.distinctBy { it.key }.shuffled()
+                val list = cache.backdropItems()
                 handler.post {
                     if (!active) return@post
                     items = list
-                    handler.post(next)
+                    if (items.isNotEmpty()) handler.post(next)
                 }
             }.start()
         }
@@ -104,20 +103,31 @@ class AmbientView(ctx: Context, private val p: Palette, private val source: Ambi
         val l = loader ?: return
         val pr = provider ?: return
         if (items.isEmpty()) return
-        val item = items[index++ % items.size]
-        caption.text = listOfNotNull(item.seriesTitle ?: item.title, item.year?.toString()).joinToString(" · ") + "\nIn your Plex library"
-        val url = pr.imageUrl(item.backdrop, 1280, 720) ?: return
+        var item: MediaItem? = null
+        var url: String? = null
+        for (attempt in 0 until items.size) {
+            val candidate = items[index++ % items.size]
+            val candidateUrl = pr.imageUrl(candidate.backdrop, 1280, 720)
+            if (candidateUrl != null) {
+                item = candidate
+                url = candidateUrl
+                break
+            }
+        }
+        val chosen = item ?: return
+        val chosenUrl = url ?: return
+        caption.text = listOfNotNull(chosen.seriesTitle ?: chosen.title, chosen.year?.toString()).joinToString(" · ")
         image.animate().cancel()
         image.animate().alpha(0f).setDuration(600).withEndAction {
             if (!active) return@withEndAction
             imageDisposable?.dispose()
-            imageDisposable = l.enqueue(ImageRequest.Builder(context).data(url).size(1280, 720).target(
+            imageDisposable = l.enqueue(ImageRequest.Builder(context).data(chosenUrl).size(1280, 720).target(
                 onSuccess = { img ->
                     if (!active) return@target
                     image.setImageDrawable(img.asDrawable(resources))
                     image.animate().alpha(1f).setDuration(900).start()
                 },
-            ).apply { pr.imageCacheKey(item.backdrop, 1280, 720)?.let { diskCacheKey(it); memoryCacheKey(it) } }.build())
+            ).apply { pr.imageCacheKey(chosen.backdrop, 1280, 720)?.let { diskCacheKey(it); memoryCacheKey(it) } }.build())
         }.start()
     }
 

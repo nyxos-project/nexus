@@ -111,9 +111,9 @@ class MediaCard(ctx: Context, private val p: Palette, val style: CardStyle, priv
         background = rounded(p.accent, dp(10).toFloat())
         setPadding(dp(5), 0, dp(5), 0)
     }
-    private val check = ctx.text(12f, 0xFFFFFFFF.toInt(), BOLD, s = "✓").apply {
+    private val check = ctx.text(12f, p.text, BOLD, s = "✓").apply {
         gravity = Gravity.CENTER
-        background = rounded(0xB811111B.toInt(), dp(10).toFloat())
+        background = rounded(alpha(p.crust, 0.85f), dp(10).toFloat())
     }
     val caption = vlinear(ctx)
     private val capTitle = ctx.text(12f, p.text, MEDIUM)
@@ -177,6 +177,7 @@ class MediaCard(ctx: Context, private val p: Palette, val style: CardStyle, priv
         labelTitle.text = title
         labelSub.text = sub
         val inside = landscape
+        placeholderTitle.visibility = if (inside) GONE else VISIBLE
         label.visibility = if (inside) VISIBLE else GONE
         shade.visibility = if (inside) VISIBLE else GONE
         caption.visibility = if (!inside && showCaption) VISIBLE else GONE
@@ -186,11 +187,9 @@ class MediaCard(ctx: Context, private val p: Palette, val style: CardStyle, priv
         progressTrack.visibility = if (prog > 0) VISIBLE else GONE
         progressFill.visibility = if (prog > 0) VISIBLE else GONE
         if (prog > 0) {
-            frame.post {
-                val w = frame.width
-                if (w <= 0) return@post
-                val full = w - dp(16)
-                progressFill.layoutParams = (progressFill.layoutParams as FrameLayout.LayoutParams).apply { width = (full * prog).toInt().coerceAtLeast(dp(3)) }
+            val full = dp(CardSize.width(style)) - dp(16)
+            progressFill.layoutParams = (progressFill.layoutParams as FrameLayout.LayoutParams).apply {
+                width = (full * prog).toInt().coerceAtLeast(dp(3))
             }
         }
         val unwatched = i.unwatchedCount?.takeIf { it > 0 && (i.kind == MediaKind.SHOW || i.kind == MediaKind.SEASON) }
@@ -280,11 +279,12 @@ class AppTile(ctx: Context, private val p: Palette, private val reduceMotion: Bo
         if (hasFocus()) Focus.apply(frame, true, ring, reduceMotion)
     }
 
-    fun setPlaceholder(label: String) {
+    fun setPlaceholder(label: String, showCaption: Boolean = true) {
         image.setImageDrawable(null)
         name.visibility = VISIBLE
         name.text = label
         caption.text = label
+        caption.visibility = if (showCaption) VISIBLE else GONE
     }
 }
 

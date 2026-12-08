@@ -85,7 +85,7 @@ class PlexServerClient(
     fun recentlyAdded(library: Library, limit: Int): List<MediaItem> =
         browse(library, SortOrder.RECENTLY_ADDED, null, 0, limit).items
 
-    fun browse(library: Library, sort: SortOrder, genreKey: String?, offset: Int, limit: Int): Page {
+    fun browse(library: Library, sort: SortOrder, genreKey: String?, offset: Int, limit: Int, unwatchedOnly: Boolean = false): Page {
         val q = ArrayList<Pair<String, String>>()
         q += "type" to if (library.kind == MediaKind.SHOW) "2" else "1"
         q += "sort" to when (sort) {
@@ -95,6 +95,7 @@ class PlexServerClient(
             SortOrder.RATING -> "audienceRating:desc"
         }
         if (genreKey != null) q += "genre" to genreKey
+        if (unwatchedOnly) q += "unwatched" to "1"
         q += "includeGuids" to "1"
         q += page(offset, limit)
         val o = get("/library/sections/${library.id}/all", q)
@@ -183,9 +184,9 @@ class PlexServerClient(
         val meta = metadata(itemId, includeMarkers = true) ?: throw PlexBadResponse("Title not found")
         val item = PlexParser.item(meta, ref) ?: throw PlexBadResponse("Title not found")
         val part = firstPart(meta)
+        val mediaObj = part?.let { p -> meta.optJSONArray("Media").objects().getOrNull(p.mediaIndex) }
         val streams = part?.let { p ->
-            meta.optJSONArray("Media").objects().getOrNull(p.mediaIndex)
-                ?.optJSONArray("Part")?.objects()?.getOrNull(p.partIndex)
+            mediaObj?.optJSONArray("Part")?.objects()?.getOrNull(p.partIndex)
                 ?.optJSONArray("Stream").objects().orEmpty()
         }.orEmpty()
         val audio = streams.mapNotNull { s ->
@@ -197,6 +198,8 @@ class PlexServerClient(
                 title = s.optString("displayTitle").ifEmpty { s.optString("language", "Audio") },
                 language = s.optString("languageCode").ifEmpty { s.optString("language").ifEmpty { null } },
                 selected = s.optInt("selected", 0) == 1 || s.optBoolean("selected", false),
+                codec = s.optString("codec").ifEmpty { null },
+                externalKey = s.optString("key").ifEmpty { null },
             )
         }
         val subs = streams.mapNotNull { s ->
@@ -208,6 +211,8 @@ class PlexServerClient(
                 title = s.optString("displayTitle").ifEmpty { s.optString("language", "Subtitle") },
                 language = s.optString("languageCode").ifEmpty { s.optString("language").ifEmpty { null } },
                 selected = s.optInt("selected", 0) == 1 || s.optBoolean("selected", false),
+                codec = s.optString("codec").ifEmpty { null },
+                externalKey = s.optString("key").ifEmpty { null },
             )
         }
         val markers = meta.optJSONArray("Marker").objects().mapNotNull { m ->
@@ -224,7 +229,20 @@ class PlexServerClient(
             Chapter(c.optString("tag").ifEmpty { "Chapter" }, start)
         }
         val (prev, next) = adjacentEpisodes(item, meta)
-        return PlayInfo(item = item, markers = markers, audioTracks = audio, subtitleTracks = subs, chapters = chapters, next = next, previous = prev)
+        return PlayInfo(
+            item = item,
+            markers = markers,
+            audioTracks = audio,
+            subtitleTracks = subs,
+            chapters = chapters,
+            next = next,
+            previous = prev,
+            videoCodec = mediaObj?.optString("videoCodec")?.ifEmpty { null },
+            videoResolution = mediaObj?.optString("videoResolution")?.ifEmpty { null },
+            audioCodec = mediaObj?.optString("audioCodec")?.ifEmpty { null },
+            audioChannels = mediaObj?.optInt("audioChannels", 0)?.takeIf { it > 0 },
+            bitrateKbps = mediaObj?.optInt("bitrate", 0)?.takeIf { it > 0 },
+        )
     }
 
     /**

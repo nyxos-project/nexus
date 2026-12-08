@@ -64,7 +64,43 @@ class DetailsPage(a: HomeActivity, private var item: MediaItem) : Page(a), RowHo
     override val focus = FocusMemory()
     override val scope: CoroutineScope get() = a.scope
 
-    private val root = FrameLayout(a)
+    private val root = object : FrameLayout(a) {
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        if (seasons.hasFocus()) {
+                            val idx = (0 until seasons.childCount).indexOfFirst { seasons.getChildAt(it).hasFocus() }
+                            if (idx > 0) seasons.getChildAt(idx - 1)?.requestFocus()
+                            return true
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (seasons.hasFocus()) {
+                            val idx = (0 until seasons.childCount).indexOfFirst { seasons.getChildAt(it).hasFocus() }
+                            if (idx >= 0 && idx < seasons.childCount - 1) seasons.getChildAt(idx + 1)?.requestFocus()
+                            return true
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        if (list.hasFocus()) {
+                            val focusedRow = list.focusedChild
+                            val pos = if (focusedRow != null) list.getChildAdapterPosition(focusedRow) else -1
+                            if (pos == 0) {
+                                if (seasonScroll.visibility == View.VISIBLE && seasons.childCount > 0) {
+                                    seasons.getChildAt(seasonItems.indexOf(currentSeason).coerceAtLeast(0))?.requestFocus()
+                                } else {
+                                    buttons.getChildAt(0)?.requestFocus()
+                                }
+                                return true
+                            }
+                        }
+                    }
+                }
+            }
+            return super.dispatchKeyEvent(event)
+        }
+    }
     override val view: View get() = root
     private val info = vlinear(a)
     private val eyebrow = a.text(11f, palette.accent, BOLD).apply { letterSpacing = 0.12f }
@@ -102,24 +138,24 @@ class DetailsPage(a: HomeActivity, private var item: MediaItem) : Page(a), RowHo
         info.clipChildren = false
         info.setPadding(a.dp(48), 0, a.dp(48), 0)
         info.addView(eyebrow)
-        info.addView(title, llp(MATCH, WRAP) { topMargin = a.dp(8); bottomMargin = a.dp(10) })
+        info.addView(title, llp(MATCH, WRAP) { topMargin = a.dp(6); bottomMargin = a.dp(8) })
         info.addView(meta)
-        info.addView(ratings, llp(WRAP, WRAP) { topMargin = a.dp(10) })
-        info.addView(summary, llp(a.dp(520), WRAP) { topMargin = a.dp(12) })
-        info.addView(credits, llp(a.dp(520), WRAP) { topMargin = a.dp(8) })
-        info.addView(buttons, llp(WRAP, WRAP) { topMargin = a.dp(18) })
+        info.addView(ratings, llp(WRAP, WRAP) { topMargin = a.dp(8) })
+        info.addView(summary, llp(a.dp(520), WRAP) { topMargin = a.dp(10) })
+        info.addView(credits, llp(a.dp(520), WRAP) { topMargin = a.dp(6) })
+        info.addView(buttons, llp(WRAP, WRAP) { topMargin = a.dp(14) })
         // Season chips sit under Play — never overlaid at a fixed Y that covers the buttons.
         column.addView(info, llp(a.dp(736), WRAP))
         seasonScroll.clipToPadding = false
-        column.addView(seasonScroll, llp(MATCH, WRAP) { topMargin = a.dp(16); bottomMargin = a.dp(10) })
+        column.addView(seasonScroll, llp(MATCH, WRAP) { topMargin = a.dp(12); bottomMargin = a.dp(6) })
         list.layoutManager = LinearLayoutManager(a)
         list.adapter = adapter
         list.itemAnimator = null
         list.clipChildren = false
         list.clipToPadding = false
-        list.setPadding(0, a.dp(8), 0, a.dp(24))
+        list.setPadding(0, a.dp(6), 0, a.dp(20))
         column.addView(list, llp(MATCH, 0, 1f))
-        root.addView(column, flp(MATCH, MATCH).apply { setMargins(0, a.dp(80), 0, 0) })
+        root.addView(column, flp(MATCH, MATCH).apply { setMargins(0, a.dp(68), 0, 0) })
         seasonScroll.setPadding(a.dp(48), 0, a.dp(48), 0)
         render()
         load()
@@ -152,6 +188,7 @@ class DetailsPage(a: HomeActivity, private var item: MediaItem) : Page(a), RowHo
         info.removeView(ratings)
         ratings = ratingChips(a, i)
         info.addView(ratings, 3)
+        summary.maxLines = if (seasonScroll.visibility == View.VISIBLE) 3 else 4
         summary.text = i.summary
         val d = details
         credits.text = if (d == null) "" else listOfNotNull(
@@ -243,6 +280,7 @@ class DetailsPage(a: HomeActivity, private var item: MediaItem) : Page(a), RowHo
         a.scope.launch {
             runCatching { provider.setWatched(i, nextWatched) }
                 .onSuccess {
+                    a.app.markMediaDirty()
                     item = i.copy(watched = nextWatched, viewOffsetMs = 0)
                     render()
                     if (i.kind == MediaKind.SHOW || i.kind == MediaKind.SEASON) {
@@ -347,9 +385,16 @@ class DetailsPage(a: HomeActivity, private var item: MediaItem) : Page(a), RowHo
             val c = Chip(a, palette, "${s.name}$statusSuffix", false)
             c.setOnClickListener { openSeasonPicker() }
             c.setOnKeyListener { _, code, e ->
-                if (code == KeyEvent.KEYCODE_DPAD_UP && e.action == KeyEvent.ACTION_DOWN) {
-                    buttons.getChildAt(0)?.requestFocus(); true
-                } else false
+                if (e.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+                when (code) {
+                    KeyEvent.KEYCODE_DPAD_UP -> { buttons.getChildAt(0)?.requestFocus(); true }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        val v = (list.layoutManager as LinearLayoutManager).findViewByPosition(0) as? io.github.design_nexus.nexus.ui.RowView
+                        v?.focusRemembered(focus)
+                        v != null
+                    }
+                    else -> false
+                }
             }
             seasons.addView(c, llp(WRAP, a.dp(28)) { marginStart = a.dp(4); marginEnd = a.dp(4) })
         }
@@ -440,7 +485,7 @@ class DetailsPage(a: HomeActivity, private var item: MediaItem) : Page(a), RowHo
                 s.mediaStatus == SeerrMediaStatus.PARTIALLY_AVAILABLE -> "Partial"
                 else -> if (s.episodeCount > 0) "${s.episodeCount} episodes" else "Not requested"
             }
-            val row = SettingRow(a, palette, s.name, statusText)
+            val row = SettingRow(a, palette, s.name, if (s.episodeCount > 0) "${s.episodeCount} episodes" else null)
             if (!availableOrReq) {
                 row.on = s.seasonNumber in selected
                 row.setOnClickListener {
@@ -448,11 +493,12 @@ class DetailsPage(a: HomeActivity, private var item: MediaItem) : Page(a), RowHo
                     row.on = s.seasonNumber in selected
                     updateSubmitLabel()
                 }
+                if (firstFocus == null) firstFocus = row
             } else {
                 row.value.text = statusText
+                row.readOnly = true
             }
             rows.addView(row, llp(MATCH, WRAP))
-            if (firstFocus == null) firstFocus = row
         }
         scroll.addView(rows, FrameLayout.LayoutParams(MATCH, WRAP))
         panel.addView(scroll, llp(MATCH, a.dp(260)))
@@ -507,9 +553,16 @@ class DetailsPage(a: HomeActivity, private var item: MediaItem) : Page(a), RowHo
             val c = Chip(a, palette, s.title, s == currentSeason)
             c.setOnClickListener { currentSeason = s; repaintSeasons(); loadEpisodes(s) }
             c.setOnKeyListener { _, code, e ->
-                if (code == KeyEvent.KEYCODE_DPAD_UP && e.action == KeyEvent.ACTION_DOWN) {
-                    buttons.getChildAt(0)?.requestFocus(); true
-                } else false
+                if (e.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+                when (code) {
+                    KeyEvent.KEYCODE_DPAD_UP -> { buttons.getChildAt(0)?.requestFocus(); true }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        val v = (list.layoutManager as LinearLayoutManager).findViewByPosition(0) as? io.github.design_nexus.nexus.ui.RowView
+                        v?.focusRemembered(focus)
+                        v != null
+                    }
+                    else -> false
+                }
             }
             seasons.addView(c, llp(WRAP, a.dp(28)) { marginStart = a.dp(4); marginEnd = a.dp(4) })
         }
@@ -551,6 +604,28 @@ class DetailsPage(a: HomeActivity, private var item: MediaItem) : Page(a), RowHo
 
     override fun onCellMenu(row: RowData, cell: Cell, view: View) {
         val i = (cell as? Cell.Media)?.item ?: return
-        a.openDetails(i)
+        if (row.id != "episodes") {
+            a.openDetails(i)
+            return
+        }
+        val items = ArrayList<MenuPanel.Item>()
+        if (i.progress > 0) {
+            items += MenuPanel.Item("Resume", formatRuntime(i.viewOffsetMs), icon = R.drawable.ic_play) { a.play(i) }
+            items += MenuPanel.Item("Play from the beginning") { a.play(i, fromStart = true) }
+        } else {
+            items += MenuPanel.Item("Play", icon = R.drawable.ic_play) { a.play(i) }
+        }
+        items += MenuPanel.Item(if (i.watched) "Mark as unwatched" else "Mark as watched", icon = R.drawable.ic_check) {
+            a.scope.launch {
+                runCatching { provider.setWatched(i, !i.watched) }
+                    .onSuccess {
+                        a.app.markMediaDirty()
+                        currentSeason?.let { loadEpisodes(it, preserveFocus = true) }
+                    }
+                    .onFailure { a.toast("The server couldn't be reached") }
+            }
+        }
+        items += MenuPanel.Item("Details", icon = R.drawable.ic_info) { a.openDetails(i) }
+        a.showMenu(i.title, i.episodeCode, items)
     }
 }

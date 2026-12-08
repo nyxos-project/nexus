@@ -95,7 +95,7 @@ class HomePage(a: HomeActivity) : Page(a), RowHost {
     private val handler = Handler(Looper.getMainLooper())
     private val root: FrameLayout = object : FrameLayout(a) {
         override fun focusSearch(focused: View?, direction: Int): View? {
-            if (direction == View.FOCUS_UP && !heroMode && showingHero() && focused != null) {
+            if (direction == View.FOCUS_UP && focused != null) {
                 var cur: View? = focused
                 var inList = false
                 while (cur != null && cur !== this) {
@@ -103,8 +103,14 @@ class HomePage(a: HomeActivity) : Page(a), RowHost {
                     cur = cur.parent as? View
                 }
                 if (inList && focus.currentRow == adapter.rows.firstOrNull()?.id) {
-                    enterHero()
-                    return playBtn
+                    if (!heroMode && showingHero()) {
+                        enterHero()
+                        return playBtn
+                    }
+                    if (!showingHero()) {
+                        a.focusNav()
+                        return focused
+                    }
                 }
             }
             return super.focusSearch(focused, direction)
@@ -131,6 +137,7 @@ class HomePage(a: HomeActivity) : Page(a), RowHost {
     private val rowData = LinkedHashMap<String, RowData>()
     private val jobs = ArrayList<Job>()
     private var lastRefresh = 0L
+    private var lastMediaVersion = -1L
     private var configRows: List<RowConfig> = emptyList()
     private var heroEnabled = true
 
@@ -165,7 +172,7 @@ class HomePage(a: HomeActivity) : Page(a), RowHost {
         root.addView(list, flp(MATCH, MATCH).apply { topMargin = a.dp(ROWS_TOP) })
 
         playBtn.setOnClickListener {
-            if (unconfigured) a.push(SettingsPage(a, SettingsPage.Section.PLEX)) else featured?.let { f -> a.play(f) }
+            if (unconfigured) a.push(SettingsPage(a, SettingsPage.Section.SOURCES)) else featured?.let { f -> a.play(f) }
         }
         infoBtn.setOnClickListener { featured?.let(a::openDetails) }
         val toRows = View.OnKeyListener { _, code, e ->
@@ -360,6 +367,7 @@ class HomePage(a: HomeActivity) : Page(a), RowHost {
     private fun setWatched(i: MediaItem, watched: Boolean) {
         a.scope.launch {
             runCatching { provider.setWatched(i, watched) }.onFailure { a.toast("The server couldn't be reached") }
+            a.app.markMediaDirty()
             refresh(force = true)
         }
     }
@@ -369,7 +377,11 @@ class HomePage(a: HomeActivity) : Page(a), RowHost {
     override fun onShow() {
         a.paintScrim(full = false)
         a.setBackdrop(if (heroMode) featured?.backdrop else (focusedItem?.backdrop ?: featured?.backdrop))
-        if (SystemClock.elapsedRealtime() - lastRefresh > REFRESH_MS) refresh(force = false)
+        val dirty = a.app.mediaDirtyVersion != lastMediaVersion
+        if (dirty || SystemClock.elapsedRealtime() - lastRefresh > REFRESH_MS) {
+            lastMediaVersion = a.app.mediaDirtyVersion
+            refresh(force = dirty)
+        }
     }
 
     override fun onHide() {

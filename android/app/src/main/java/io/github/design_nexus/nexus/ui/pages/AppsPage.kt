@@ -3,6 +3,7 @@ package io.github.design_nexus.nexus.ui.pages
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -55,12 +56,21 @@ class AppsPage(a: HomeActivity) : Page(a), RowHost {
                     a.focusNav()
                     return true
                 }
-                if (favRow.adapter.itemCount == 0 && grid.hasFocus()) {
+                if (hiddenChip.hasFocus()) {
+                    if (favRow.visibility == View.VISIBLE && favRow.adapter.itemCount > 0) favRow.focusFirst()
+                    else a.focusNav()
+                    return true
+                }
+                if (grid.hasFocus()) {
                     val focused = grid.focusedChild
                     val pos = if (focused != null) grid.getChildAdapterPosition(focused) else RecyclerView.NO_POSITION
                     val cols = (grid.layoutManager as GridLayoutManager).spanCount
                     if (pos in 0 until cols) {
-                        a.focusNav()
+                        if (pos == cols - 1 || pos == entries.lastIndex || favRow.visibility != View.VISIBLE) {
+                            hiddenChip.requestFocus()
+                        } else {
+                            favRow.focusFirst()
+                        }
                         return true
                     }
                 }
@@ -72,7 +82,27 @@ class AppsPage(a: HomeActivity) : Page(a), RowHost {
     private val favRow = RowView(a, this, CardStyle.APP_TILE, RecyclerView.RecycledViewPool())
     private val count = a.text(12f, palette.sub0)
     private val hiddenChip = Chip(a, palette, "Show hidden apps")
-    private val grid = RecyclerView(a)
+    private val grid = object : RecyclerView(a) {
+        override fun focusSearch(focused: View, direction: Int): View? {
+            if (direction == View.FOCUS_LEFT || direction == View.FOCUS_RIGHT) {
+                val pos = getChildAdapterPosition(focused)
+                val cols = (layoutManager as GridLayoutManager).spanCount
+                val last = this@AppsPage.entries.size - 1
+                if (pos >= 0 && last >= 0) {
+                    if (direction == View.FOCUS_LEFT) {
+                        return if (pos % cols == 0) focused
+                        else (layoutManager as GridLayoutManager).findViewByPosition(pos - 1) ?: focused
+                    }
+                    if (direction == View.FOCUS_RIGHT) {
+                        return if (pos >= last || pos % cols == cols - 1) focused
+                        else (layoutManager as GridLayoutManager).findViewByPosition(pos + 1) ?: focused
+                    }
+                }
+                return focused
+            }
+            return super.focusSearch(focused, direction)
+        }
+    }
     private val gridAdapter = GridAdapter()
     private var showHidden = false
 
@@ -98,11 +128,20 @@ class AppsPage(a: HomeActivity) : Page(a), RowHost {
         grid.itemAnimator = null
         grid.clipToPadding = false
         grid.clipChildren = false
+        grid.outlineProvider = ViewOutlineProvider.BOUNDS
+        grid.clipToOutline = true
         grid.setPadding(a.dp(48), a.dp(10), a.dp(30), a.dp(40))
         grid.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         col.addView(grid, llp(MATCH, 0, 1f))
         root.addView(col, flp(MATCH, MATCH).apply { topMargin = a.dp(70) })
         hiddenChip.setOnClickListener { showHidden = !showHidden; hiddenChip.selectedChip = showHidden; rebuild() }
+        hiddenChip.setOnKeyListener { _, code, e ->
+            if (e.action == KeyEvent.ACTION_DOWN && code == KeyEvent.KEYCODE_DPAD_DOWN && entries.isNotEmpty()) {
+                val lm = grid.layoutManager as GridLayoutManager
+                lm.findViewByPosition(0)?.requestFocus() ?: grid.post { lm.findViewByPosition(0)?.requestFocus() }
+                true
+            } else false
+        }
         rebuild()
     }
 
@@ -129,7 +168,9 @@ class AppsPage(a: HomeActivity) : Page(a), RowHost {
 
     private fun rebuild() {
         val c = a.config
-        favRow.adapter.submit(RowData("favorites", "Favorites", CardStyle.APP_TILE, favorites().map { Cell.App(it) }))
+        val favs = favorites()
+        favRow.visibility = if (favs.isEmpty()) View.GONE else View.VISIBLE
+        favRow.adapter.submit(RowData("favorites", "Favorites", CardStyle.APP_TILE, favs.map { Cell.App(it) }))
         val inFolders = c.folders.flatMap { it.packages }.toSet()
         val byPkg = a.apps.associateBy { it.pkg }
         val folders = c.folders.map { f -> Entry.Folder(f, f.packages.mapNotNull { byPkg[it] }) }.filter { it.apps.isNotEmpty() }
@@ -168,10 +209,16 @@ class AppsPage(a: HomeActivity) : Page(a), RowHost {
                         val cols = (grid.layoutManager as GridLayoutManager).spanCount
                         val last = entries.size - 1
                         when (code) {
-                            KeyEvent.KEYCODE_DPAD_LEFT -> i % cols == 0
-                            KeyEvent.KEYCODE_DPAD_RIGHT -> i == last || i % cols == cols - 1
+                            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                if (i % cols != 0) grid.layoutManager?.findViewByPosition(i - 1)?.requestFocus()
+                                true
+                            }
+                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                if (i < last && i % cols != cols - 1) grid.layoutManager?.findViewByPosition(i + 1)?.requestFocus()
+                                true
+                            }
                             KeyEvent.KEYCODE_DPAD_UP -> false
-                            KeyEvent.KEYCODE_DPAD_DOWN -> i + cols > last
+                            KeyEvent.KEYCODE_DPAD_DOWN -> handleGridDown(i, cols, last)
                             else -> false
                         }
                     }
@@ -194,9 +241,15 @@ class AppsPage(a: HomeActivity) : Page(a), RowHost {
                         val cols = (grid.layoutManager as GridLayoutManager).spanCount
                         val last = entries.size - 1
                         when (code) {
-                            KeyEvent.KEYCODE_DPAD_LEFT -> i % cols == 0
-                            KeyEvent.KEYCODE_DPAD_RIGHT -> i == last || i % cols == cols - 1
-                            KeyEvent.KEYCODE_DPAD_DOWN -> i + cols > last
+                            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                if (i % cols != 0) grid.layoutManager?.findViewByPosition(i - 1)?.requestFocus()
+                                true
+                            }
+                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                if (i < last && i % cols != cols - 1) grid.layoutManager?.findViewByPosition(i + 1)?.requestFocus()
+                                true
+                            }
+                            KeyEvent.KEYCODE_DPAD_DOWN -> handleGridDown(i, cols, last)
                             else -> false
                         }
                     }
@@ -250,6 +303,18 @@ class AppsPage(a: HomeActivity) : Page(a), RowHost {
         a.showMenu(f.name, null, names.map { n ->
             MenuPanel.Item("Rename to $n") { a.app.config.update { c -> c.copy(folders = c.folders.map { if (it.id == f.id) it.copy(name = n) else it }) } }
         } + MenuPanel.Item("Remove folder", danger = true) { a.app.config.update { c -> c.copy(folders = c.folders.filter { it.id != f.id }) } })
+    }
+
+    private fun handleGridDown(pos: Int, cols: Int, last: Int): Boolean {
+        if (last < 0) return true
+        val myRow = pos / cols
+        val lastRow = last / cols
+        if (myRow >= lastRow) return true
+        if (pos + cols > last) {
+            grid.layoutManager?.findViewByPosition(last)?.requestFocus()
+            return true
+        }
+        return false
     }
 
     override fun onCellFocused(row: RowData, index: Int, cell: Cell) {}
