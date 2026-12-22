@@ -85,6 +85,45 @@ class PlexServerClient(
     fun recentlyAdded(library: Library, limit: Int): List<MediaItem> =
         browse(library, SortOrder.RECENTLY_ADDED, null, 0, limit).items
 
+    /**
+     * Shows ordered by the newest episode. A show's own `addedAt` is when the series
+     * was created and does not move when a later episode arrives.
+     */
+    fun recentlyAddedShows(library: Library, limit: Int): List<MediaItem> {
+        if (limit <= 0) return emptyList()
+        require(isDigits(library.id))
+        val window = (limit * 8).coerceAtLeast(limit).coerceAtMost(200)
+        val episodes = PlexParser.items(
+            get(
+                "/library/sections/${library.id}/all",
+                listOf("type" to "4", "sort" to "addedAt:desc", "includeGuids" to "1") + page(0, window),
+            ),
+            ref,
+        )
+        val newest = LinkedHashMap<String, Long>()
+        for (episode in episodes) {
+            if (episode.kind != MediaKind.EPISODE) continue
+            val series = episode.seriesId ?: continue
+            val prior = newest[series]
+            if (prior == null) newest[series] = episode.addedAt
+            else if (episode.addedAt > prior) newest[series] = episode.addedAt
+        }
+        val picked = newest.entries.take(limit)
+        if (picked.isEmpty()) return emptyList()
+        val shows = metadataMany(picked.map { it.key }).filter { it.kind == MediaKind.SHOW }.associateBy { it.id }
+        return picked.mapNotNull { (id, addedAt) ->
+            shows[id]?.copy(addedAt = addedAt, libraryId = shows[id]?.libraryId ?: library.id)
+        }
+    }
+
+    private fun metadataMany(ids: List<String>): List<MediaItem> {
+        require(ids.isNotEmpty() && ids.all { isDigits(it) })
+        return PlexParser.items(
+            get("/library/metadata/${ids.joinToString(",")}", listOf("includeGuids" to "1")),
+            ref,
+        )
+    }
+
     fun browse(library: Library, sort: SortOrder, genreKey: String?, offset: Int, limit: Int, unwatchedOnly: Boolean = false): Page {
         val q = ArrayList<Pair<String, String>>()
         q += "type" to if (library.kind == MediaKind.SHOW) "2" else "1"

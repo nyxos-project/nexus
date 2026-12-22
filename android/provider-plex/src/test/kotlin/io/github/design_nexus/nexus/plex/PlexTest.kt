@@ -184,6 +184,15 @@ class PlexProviderTest {
                     path == "/library/sections" -> """{"MediaContainer":{"Directory":[{"key":"1","type":"movie","title":"Movies"},{"key":"5","type":"show","title":"TV"},{"key":"9","type":"artist","title":"Music"}]}}"""
                     path == "/hubs/continueWatching/items" -> """{"MediaContainer":{"Metadata":[{"type":"movie","ratingKey":"7","title":"Dune","duration":100,"viewOffset":40}]}}"""
                     path == "/library/sections/1/all" -> """{"MediaContainer":{"totalSize":2,"Metadata":[{"type":"movie","ratingKey":"8","title":"A","addedAt":5,"thumb":"/library/metadata/8/thumb/1"},{"type":"movie","ratingKey":"9","title":"B","addedAt":9}]}}"""
+                    path == "/library/sections/5/all" -> """{"MediaContainer":{"Metadata":[
+                        {"type":"episode","ratingKey":"1001","title":"Later","grandparentRatingKey":"100","grandparentTitle":"Older Show","addedAt":500,"librarySectionID":5},
+                        {"type":"episode","ratingKey":"1002","title":"Also later","grandparentRatingKey":"100","grandparentTitle":"Older Show","addedAt":400,"librarySectionID":5},
+                        {"type":"episode","ratingKey":"2001","title":"Earlier","grandparentRatingKey":"200","grandparentTitle":"Newer Show","addedAt":100,"librarySectionID":5}
+                    ]}}"""
+                    path.startsWith("/library/metadata/") -> """{"MediaContainer":{"Metadata":[
+                        {"type":"show","ratingKey":"100","title":"Older Show","addedAt":10,"summary":"Old series","thumb":"/library/metadata/100/thumb/1","art":"/library/metadata/100/art/1","librarySectionID":5},
+                        {"type":"show","ratingKey":"200","title":"Newer Show","addedAt":50,"summary":"New series","thumb":"/library/metadata/200/thumb/1","art":"/library/metadata/200/art/1","librarySectionID":5}
+                    ]}}"""
                     else -> return MockResponse.Builder().code(404).build()
                 }
                 return MockResponse.Builder().body(body).build()
@@ -209,6 +218,9 @@ class PlexProviderTest {
         assertTrue(p.status.value is ProviderStatus.Online)
         val recent = p.row(RowQuery(RowSource.RECENT_MOVIES, limit = 5))
         assertEquals(listOf("B", "A"), recent.map { it.title })
+        val movies = seen.last { it.url.encodedPath == "/library/sections/1/all" }
+        assertEquals("1", movies.url.queryParameter("type"))
+        assertEquals("addedAt:desc", movies.url.queryParameter("sort"))
         assertEquals(2, p.libraries().size)
         val img = p.imageUrl(recent[1].poster, 300, 450)!!
         assertFalse(img.contains("srv"))
@@ -219,6 +231,21 @@ class PlexProviderTest {
         val composite = p.imageUrl("/library/collections/42/composite/9", 300, 450)!!
         assertFalse(composite.contains("/photo/:/transcode"))
         assertTrue(composite.contains("/library/collections/42/composite/9"))
+    }
+
+    @Test fun recentShowsFollowNewestEpisode() = runBlocking {
+        val p = provider(MemStore(session()))
+        val shows = p.row(RowQuery(RowSource.RECENT_SHOWS, limit = 5))
+        assertEquals(listOf("Older Show", "Newer Show"), shows.map { it.title })
+        assertEquals(listOf(500L, 100L), shows.map { it.addedAt })
+        assertTrue(shows.all { it.kind == MediaKind.SHOW })
+        val episodes = seen.last { it.url.encodedPath == "/library/sections/5/all" }
+        assertEquals("4", episodes.url.queryParameter("type"))
+        assertEquals("addedAt:desc", episodes.url.queryParameter("sort"))
+        val meta = seen.last { it.url.encodedPath.startsWith("/library/metadata/") }
+        assertTrue(meta.url.encodedPath.contains("100"))
+        assertTrue(meta.url.encodedPath.contains("200"))
+        assertEquals("1", meta.url.queryParameter("includeGuids"))
     }
 
     @Test fun wrongServerIdentityIsRejected() = runBlocking {

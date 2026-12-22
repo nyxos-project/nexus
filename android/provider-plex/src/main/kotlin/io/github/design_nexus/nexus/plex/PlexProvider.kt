@@ -286,7 +286,7 @@ class PlexProvider(
         RowSource.CONTINUE_WATCHING -> call { it.continueWatching(query.limit) }
         RowSource.NEXT_EPISODES -> call { c -> c.onDeck(query.limit * 2).filter { it.kind == MediaKind.EPISODE && it.viewOffsetMs == 0L }.take(query.limit) }
         RowSource.RECENT_MOVIES -> librariesOf(MediaKind.MOVIE, query.libraryId).flatMap { l -> call { it.recentlyAdded(l, query.limit) } }.sortedByDescending { it.addedAt }.take(query.limit)
-        RowSource.RECENT_SHOWS -> librariesOf(MediaKind.SHOW, query.libraryId).flatMap { l -> call { it.recentlyAdded(l, query.limit) } }.sortedByDescending { it.addedAt }.take(query.limit)
+        RowSource.RECENT_SHOWS -> librariesOf(MediaKind.SHOW, query.libraryId).flatMap { l -> call { it.recentlyAddedShows(l, query.limit) } }.sortedByDescending { it.addedAt }.take(query.limit)
         RowSource.COLLECTIONS -> librariesOf(MediaKind.MOVIE, query.libraryId).flatMap { l -> call { it.collections(l, query.limit) } }.take(query.limit)
         RowSource.PLAYLISTS -> call { it.playlists(query.limit) }
         RowSource.LIBRARY -> query.libraryId?.let { browse(it, SortOrder.RECENTLY_ADDED, null, 0, query.limit).items } ?: emptyList()
